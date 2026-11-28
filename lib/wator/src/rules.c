@@ -1,7 +1,6 @@
 /*
   TODO(refactor): replace the pull kernel with the bucket kernel (two passes
   over the quad trees and the claims); details below the include.
-  QuadTree (lib/quadtree) is not implemented yet: the passes depend on it.
 */
 
 #include "wator_private.h"
@@ -21,9 +20,11 @@
    - cells that nothing touched must still be carried to dst (rocks, the
      other species, animals that stay): copy src -> dst for the zone, or
      write every stayer explicitly in pass 1/2.
-   - transposition: when wator->transposed, number neighbours in input
-     clockwise order = stored W, S, E, N (drow/dcol below are N, E, S, W).
-   - ages are u16 now: __rules_age_inc saturates at 255 (u8), widen it.
+   - ages are u16 now: __rules_age_inc saturates at 255 (u8); saturate
+     at the GEN_* parameter instead (see the ages in wator_private.h).
+   - the destination's owner resolves a move completely, writing dst at
+     the winner's and the losers' sources too (see "Neighbour tiles" in
+     wator_private.h): the only cross-tile accesses are N, E, S, W.
   Keep the pull kernel's logic available to the tests as the oracle.
 */
 

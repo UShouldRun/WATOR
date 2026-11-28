@@ -3,6 +3,28 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* ====================# HELPERS #==================== */
+
+// WATOR_* type of cell (row, col) in world[0].
+static inline u8 __wator_cell_get(const Wator* wator, const i32 row, const i32 col) {
+  const WatorTile* tile = __wator_tile_of(wator, row, col);
+  return 
+    __wator_world_grid_get(
+      tile->world[0].grid, 
+      __wator_tile_local(wator->tiling.t, row, col)
+    );
+}
+
+// Sets the type of cell (row, col) in world[0] (load only: single thread).
+static inline void __wator_cell_set(Wator* wator, const i32 row, const i32 col, const u8 type) {
+  WatorTile* tile = __wator_tile_of(wator, row, col);
+  __wator_world_grid_set(
+    tile->world[0].grid,
+    __wator_tile_local(wator->tiling.t, row, col),
+    type
+  );
+}
+
 /* ====================# PUBLIC #==================== */
 
 /**
@@ -29,46 +51,43 @@ bool wator_destroy(Wator* wator) {
 
 /**
  * @brief Runs params.s_gen generations: sequentially when s_threads <= 1,
- *        otherwise on s_threads pthreads (clamped so that every zone keeps
- *        at least two rows, since the rules read two rows into neighbouring
- *        zones and sync only covers immediate neighbours).
+ *        otherwise on s_threads pthreads, clamped to the tile count so
+ *        that every zone keeps at least one tile.
  * @return false on allocation or thread-creation failure.
  */
 bool wator_run(Wator* wator, const i32 s_threads) {
-  i32 T = s_threads;
-  if (T > wator->s_rows / 2)
-    T = wator->s_rows / 2;
+  i32 T = s_threads < 1 ? 1 : s_threads;
+  if (T > wator->tiling.s_tiles)
+    T = wator->tiling.s_tiles;
 
   return __wator_process_run(wator, T);
 }
 
 /**
  * @brief Prints world[0] in the input format: params, s_gen printed as 0,
- *        then the final state, N the object count, listed row-major in
- *        input coordinates (the transposition is undone here).
+ *        then the final state, N the object count, listed row-major.
  *
  * A run is 2 * s_gen sub-steps, an even count, so the final state is
  * always in world[0].
  */
 void wator_print(const Wator* wator, FILE* out) {
   const WatorParams* p = &wator->params;
-  const u8* grid = wator->world[0].grid;
-  const i32 s_blocks_row = __wator_s_blocks_row(wator);
+  const WatorTiling* tiling = &wator->tiling;
 
-  // Input dimensions.
-  const i32
-    s_rows = wator->transposed ? wator->s_cols : wator->s_rows,
-    s_cols = wator->transposed ? wator->s_rows : wator->s_cols;
-
+  // Objects: non-empty cells, counted straight from the tiles' grids
+  // (padded cells are always empty).
+  const u64 s_grid_bytes = __wator_tile_cells(tiling->t) / 4;
   i64 n_objects = 0;
-  for (i32 r = 0; r < wator->s_rows; r++)
-    for (i32 c = 0; c < wator->s_cols; c++)
-      if (__wator_world_grid_get(grid, __wator_world_cell_index(s_blocks_row, r, c)) != WATOR_EMPTY)
-        n_objects++;
+  for (i32 s = 0; s < tiling->s_tiles; s++) {
+    const u8* grid = tiling->tiles[s].world[0].grid;
+    for (u64 b = 0; b < s_grid_bytes; b++)
+      for (u32 shift = 0; shift < 8; shift += 2)
+        n_objects += ((grid[b] >> shift) & 3) != WATOR_EMPTY;
+  }
 
   fprintf(out, "%d %d %d 0 %d %d %lld\n",
           p->s_gen_proc_rabbits, p->s_gen_proc_foxes, p->s_gen_food_foxes,
-          s_rows, s_cols, (long long) n_objects);
+          wator->s_rows, wator->s_cols, (long long) n_objects);
 
   static const char* const names[] = {
     [WATOR_ROCK]   = "ROCK",
@@ -76,14 +95,11 @@ void wator_print(const Wator* wator, FILE* out) {
     [WATOR_FOX]    = "FOX",
   };
 
-  for (i32 x = 0; x < s_rows; x++)
-    for (i32 y = 0; y < s_cols; y++) {
-      const u8 t = __wator_world_grid_get(grid, wator->transposed
-        ? __wator_world_cell_index(s_blocks_row, y, x)
-        : __wator_world_cell_index(s_blocks_row, x, y));
-
-      if (t != WATOR_EMPTY)
-        fprintf(out, "%s %d %d\n", names[t], x, y);
+  for (i32 x = 0; x < wator->s_rows; x++)
+    for (i32 y = 0; y < wator->s_cols; y++) {
+      const u8 type = __wator_cell_get(wator, x, y);
+      if (type != WATOR_EMPTY)
+        fprintf(out, "%s %d %d\n", names[type], x, y);
     }
 }
 
@@ -92,8 +108,8 @@ void wator_print(const Wator* wator, FILE* out) {
  *
  * First line: S_GEN_PROC_RABBITS S_GEN_PROC_FOXES S_GEN_FOOD_FOXES
  * S_GEN S_ROWS S_COLS S_OBJECTS, then one OBJECT X Y line per object,
- * OBJECT in {ROCK, RABBIT, FOX}. When S_ROWS > S_COLS the grid is stored
- * transposed: (X, Y) goes to stored (Y, X).
+ * OBJECT in {ROCK, RABBIT, FOX}, X the row and Y the column. The GEN_*
+ * parameters must fit the u16 ages (0 .. UINT16_MAX).
  *
  * @return false on malformed input or allocation failure, freeing the
  *         buffers in that case.
@@ -110,15 +126,14 @@ bool wator_load(Wator* wator, FILE* in) {
   if (s_rows <= 0 || s_cols <= 0 || s_objects < 0 || p->s_gen < 0)
     return false;
 
-  wator->transposed = s_rows > s_cols;
-
-  if (wator->transposed
-        ? !__wator_alloc(wator, s_cols, s_rows)
-        : !__wator_alloc(wator, s_rows, s_cols))
+  // Ages are u16 and saturate at the parameter (see struct wator_world).
+  if (p->s_gen_proc_rabbits < 0 || p->s_gen_proc_rabbits > UINT16_MAX ||
+      p->s_gen_proc_foxes   < 0 || p->s_gen_proc_foxes   > UINT16_MAX ||
+      p->s_gen_food_foxes   < 0 || p->s_gen_food_foxes   > UINT16_MAX)
     return false;
 
-  u8* const grid = wator->world[0].grid;
-  const i32 s_blocks_row = __wator_s_blocks_row(wator);
+  if (!__wator_alloc(wator, s_rows, s_cols))
+    return false;
 
   for (i32 i = 0; i < s_objects; i++) {
     char name[16];
@@ -137,16 +152,18 @@ bool wator_load(Wator* wator, FILE* in) {
     else
       goto fail;
 
-    const i64 i_cell = wator->transposed
-      ? __wator_world_cell_index(s_blocks_row, y, x)
-      : __wator_world_cell_index(s_blocks_row, x, y);
-
-    if (__wator_world_grid_get(grid, i_cell) != WATOR_EMPTY)
+    if (__wator_cell_get(wator, x, y) != WATOR_EMPTY)
       goto fail;  // two objects on the same cell
 
-    __wator_world_grid_set(grid, i_cell, type);
-    // Ages start at 0 (arrays are zeroed).
+    __wator_cell_set(wator, x, y, type);
+    // Ages start at 0 (the block is zeroed).
   }
+
+  /*
+    TODO(tiles): build each tile's occupancy tree (leaf = the block's 4x4
+    type mask, internal = animals) and the parent tree from world[0], once
+    QuadTree is implemented; or leave it to process init.
+  */
 
   return true;
 
@@ -158,57 +175,164 @@ fail:
 /* ====================# PRIVATE #==================== */
 
 /*
-  Allocates both worlds and the claims for an s_rows x s_cols world in one
-  zeroed block (wator->mem), all block-major with padded edge blocks:
-  per world, grid s_blocks * 4 bytes (2 bits/cell), proc_age and food_age
-  s_blocks * 16 u16 each; claims s_blocks * 8 bytes (4 bits/cell).
+  Largest t in [WATOR_TILE_T_MIN, WATOR_TILE_T_MAX] whose tile grid has at
+  least WATOR_TILES_MIN tiles; WATOR_TILE_T_MIN for worlds too small for
+  that (see "Choosing t" in TILE LAYOUT).
 */
-bool __wator_alloc(Wator* wator, const i32 s_rows, const i32 s_cols) {
-  const u64 s_blocks = (u64)((s_rows + 3) / 4) * ((s_cols + 3) / 4);
+static i32 __wator_tiling_choose_t(const i32 s_rows, const i32 s_cols) {
+  for (i32 t = WATOR_TILE_T_MAX; t > WATOR_TILE_T_MIN; t--) {
+    const i64
+      side    = 1ll << t,
+      s_tiles = ((s_rows + side - 1) / side) * ((s_cols + side - 1) / side);
 
-  const u64 s_mem =
-    2 * s_blocks * (4 * sizeof(u8) + 16 * sizeof(u16) + 16 * sizeof(u16)) + /* grid + proc_age + food_age memory*/
-    s_blocks * 8 * sizeof(u8);       /* claims memory */
+    if (s_tiles >= WATOR_TILES_MIN)
+      return t;
+  }
+  return WATOR_TILE_T_MIN;
+}
 
-  wator->mem = (void*)calloc(1, s_mem);
-  if (wator->mem == NULL) {
-    wator->world[0] = (WatorWorld){ 0 };
-    wator->world[1] = (WatorWorld){ 0 };
-    wator->claims   = NULL;
-    return false;
+/*
+  Assigns slots in Z (Morton) order: visits the size x size quad of tiles
+  at (trow, tcol) in the parent's child order (top-left, top-right,
+  bottom-left, bottom-right), skipping quads wholly outside the tile grid,
+  so only the tiles that exist get a slot, and each tile's coordinates are
+  set on the way. O(s_tiles) quads visited per level.
+*/
+static void __wator_tiling_order(WatorTiling* tiling, const i32 trow, const i32 tcol, const i32 size, i32* next) {
+  if (trow >= tiling->s_tile_rows || tcol >= tiling->s_tile_cols)
+    return;
+
+  if (size == 1) {
+    const i32 slot = (*next)++;
+    tiling->slot_of[(i64)trow * tiling->s_tile_cols + tcol] = slot;
+    tiling->tiles[slot].trow = trow;
+    tiling->tiles[slot].tcol = tcol;
+    tiling->tiles[slot].slot = slot;
+    return;
   }
 
-  const u64 
-    proc_age_offset      = s_blocks * 4 * sizeof(u8),
-    food_age_offset      = s_blocks * (4 * sizeof(u8) + 16 * sizeof(u16)),
-    second_buffer_offset = s_blocks * (4 * sizeof(u8) + 16 * sizeof(u16) + 16 * sizeof(u16)),
-    claims_offset        = 2 * s_blocks * (4 * sizeof(u8) + 16 * sizeof(u16) + 16 * sizeof(u16));
+  const i32 half = size / 2;
+  __wator_tiling_order(tiling, trow,        tcol,        half, next);
+  __wator_tiling_order(tiling, trow,        tcol + half, half, next);
+  __wator_tiling_order(tiling, trow + half, tcol,        half, next);
+  __wator_tiling_order(tiling, trow + half, tcol + half, half, next);
+}
 
+/*
+  Points a tile's arrays and trees into its (zeroed) block, in the order of
+  struct wator_tile: trees, ages, grids, claims.
+*/
+static void __wator_tile_bind(WatorTile* tile, u8* block, const i32 t) {
+  const u64
+    cells = __wator_tile_cells(t),
+    nodes = __wator_tile_tree_nodes(t);
+  const u32 s_leaves = 1u << (t - 2);  // 4x4 blocks per tile side
+
+  u8* p = block;
+
+  u32* occupancy_nodes   = (u32*)p;  p += nodes * sizeof(u32);
+  u32* claims_tree_nodes = (u32*)p;  p += nodes * sizeof(u32);
+
+  for (i32 w = 0; w < 2; w++) {
+    tile->world[w].proc_age = (u16*)p;  p += cells * sizeof(u16);
+    tile->world[w].food_age = (u16*)p;  p += cells * sizeof(u16);
+  }
+
+  for (i32 w = 0; w < 2; w++) {
+    tile->world[w].grid = p;  p += cells / 4;
+  }
+
+  tile->claims = p;
+
+  tile->occupancy   = quadtree_init(occupancy_nodes,   s_leaves, s_leaves);
+  tile->claims_tree = quadtree_init(claims_tree_nodes, s_leaves, s_leaves);
+
+  tile->mem = block;
+}
+
+/*
+  Chooses t, then carves one zeroed, aligned allocation into (see
+  "Allocation" in TILE LAYOUT)
+    tile blocks | tiles | slot_of | parent nodes
+  and links it up: slots in Morton order, each tile bound to its block,
+  its N, E, S, W neighbours resolved, the parent tree over the tile grid.
+  Every tile starts owned by worker 0; process init assigns the zones.
+*/
+bool __wator_alloc(Wator* wator, const i32 s_rows, const i32 s_cols) {
+  const i32 t = __wator_tiling_choose_t(s_rows, s_cols);
+
+  const i64
+    side        = 1ll << t,
+    s_tile_rows = (s_rows + side - 1) / side,
+    s_tile_cols = (s_cols + side - 1) / side,
+    s_tiles     = s_tile_rows * s_tile_cols;
+  if (s_tiles > INT32_MAX)
+    return false;
+
+  const u64 s_parent_nodes = quadtree_s_nodes((u32)s_tile_rows, (u32)s_tile_cols);
+  if (s_parent_nodes == 0)
+    return false;
+
+  // Offsets inside the aligned block; each region keeps its alignment:
+  // strides are WATOR_TILE_ALIGN multiples, sizeof(WatorTile) a multiple
+  // of 8, slot_of a multiple of 4.
+  const u64
+    blocks_offset = 0,
+    tiles_offset  = blocks_offset + (u64)s_tiles * __wator_tile_stride(t),
+    slots_offset  = tiles_offset  + (u64)s_tiles * sizeof(WatorTile),
+    parent_offset = slots_offset  + (u64)s_tiles * sizeof(i32),
+    s_mem         = parent_offset + s_parent_nodes * sizeof(u32);
+
+  void* mem = calloc(1, s_mem + WATOR_TILE_ALIGN - 1);
+  if (mem == NULL)
+    return false;
+
+  u8* const base = (u8*)(((uintptr_t)mem + WATOR_TILE_ALIGN - 1) & ~(uintptr_t)(WATOR_TILE_ALIGN - 1));
+
+  WatorTiling* tiling = &wator->tiling;
+  *tiling = (WatorTiling){
+    .t           = t,
+    .s_tile_rows = (i32)s_tile_rows,
+    .s_tile_cols = (i32)s_tile_cols,
+    .s_tiles     = (i32)s_tiles,
+    .tiles       = (WatorTile*)&base[tiles_offset],
+    .slot_of     = (i32*)&base[slots_offset],
+    .blocks      = &base[blocks_offset],
+    .parent      = quadtree_init((u32*)&base[parent_offset], (u32)s_tile_rows, (u32)s_tile_cols),
+  };
+
+  wator->mem    = mem;
   wator->s_rows = s_rows;
   wator->s_cols = s_cols;
 
-  wator->world[0].grid     = &((u8*)wator->mem)[0];
-  wator->world[0].proc_age = (u16*)&((u8*)wator->mem)[proc_age_offset];
-  wator->world[0].food_age = (u16*)&((u8*)wator->mem)[food_age_offset];
+  i32 next = 0;
+  __wator_tiling_order(tiling, 0, 0, 1 << tiling->parent.depth, &next);
 
-  wator->world[1].grid     = &((u8*)wator->mem)[second_buffer_offset];
-  wator->world[1].proc_age = (u16*)&((u8*)wator->mem)[second_buffer_offset + proc_age_offset];
-  wator->world[1].food_age = (u16*)&((u8*)wator->mem)[second_buffer_offset + food_age_offset];
-  
-  wator->claims = &((u8*)wator->mem)[claims_offset];
+  for (i32 s = 0; s < tiling->s_tiles; s++) {
+    WatorTile* tile = &tiling->tiles[s];
+    const i32 trow = tile->trow, tcol = tile->tcol;
+
+    __wator_tile_bind(tile, &tiling->blocks[(u64)s * __wator_tile_stride(t)], t);
+
+    tile->owner = 0;
+    tile->neighbour[WATOR_DIR_N] = trow > 0
+      ? tiling->slot_of[(i64)(trow - 1) * s_tile_cols + tcol] : -1;
+    tile->neighbour[WATOR_DIR_E] = tcol < s_tile_cols - 1
+      ? tiling->slot_of[(i64)trow * s_tile_cols + tcol + 1] : -1;
+    tile->neighbour[WATOR_DIR_S] = trow < s_tile_rows - 1
+      ? tiling->slot_of[(i64)(trow + 1) * s_tile_cols + tcol] : -1;
+    tile->neighbour[WATOR_DIR_W] = tcol > 0
+      ? tiling->slot_of[(i64)trow * s_tile_cols + tcol - 1] : -1;
+  }
 
   return true;
 }
 
-// Frees the block behind every array and clears the pointers, so a second
-// call (load's fail path, then wator_destroy) is harmless.
+// Frees the single block and clears the tiling, so a second call (load's
+// fail path, then wator_destroy) is harmless.
 void __wator_free(Wator* wator) {
-  wator->world[0] = (WatorWorld){ 0 };
-  wator->world[1] = (WatorWorld){ 0 };
-  wator->claims = NULL;
+  wator->tiling = (WatorTiling){ 0 };
 
-  if (wator->mem != NULL)
-    free(wator->mem);
-
+  free(wator->mem);
   wator->mem = NULL;
 }

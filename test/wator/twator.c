@@ -1,4 +1,4 @@
-// TODO(refactor): port the tests to Wator / block-major grid; details below
+// TODO(refactor): port the tests to Wator / tiled grid; details below
 // the includes.
 
 #include <assert.h>
@@ -11,15 +11,17 @@
    - World -> Wator, w->p -> params, __world_alloc_bufs -> __wator_alloc.
    - cell reads __wator_cell_at(w->buf[0], ...)->type become
      __wator_world_grid_get(w->world[0].grid, __wator_world_cell_index(...)), and
-     ages world[0].proc_age / food_age at the same block-major index.
+     ages world[0].proc_age / food_age at the same tiled index.
    - the random-world oracle test compares memcmp on Cell buffers and checks
      animals_per_row: keep the pull kernel's reference step (row-major Cell
-     is fine inside the test), convert to/from the block-major world for the
+     is fine inside the test), convert to/from the tiled world for the
      comparison, and check the occupancy tree instead of animals_per_row
      (QuadTree, lib/quadtree, is not implemented yet: it needs its own tests).
    - __rules_*_substep now take WatorWorld* src / dst.
-   - add cases: rows > cols input (transposed load/print round-trip and the
-     same result as the untransposed run), and R, C not multiples of 4.
+   - add cases: rows > cols and rows < cols inputs, R, C not multiples of 2^t
+     (padded edge tiles), animals moving and claiming across tile edges,
+     the choice of t, and the balancer's zones (every slot owned once,
+     loads within a tile's count of total / T).
 */
 #include "wator_private.h"
 

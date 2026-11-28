@@ -226,65 +226,84 @@ the tests.
 
 == Data structures
 
-The world is a struct of arrays; the ages live in their own arrays
-because pass 1 scans cells without needing them. One `WatorWorld` holds
-everything a sub-step reads or writes, and the simulation keeps two of
-them -- the double buffer:
+The world is a grid of tiles (@layout), and each tile is a struct of
+arrays; the ages live in their own arrays because pass 1 scans cells
+without needing them. A tile's `WatorWorld` holds everything a sub-step
+reads or writes there, and each tile keeps two of them -- the double
+buffer:
 
 ```c
-struct wator_world {  // WatorWorld
-  u8
-    *grid;       // WATOR_* per cell, block-major
-
-  u16
-    *proc_age,   // breeding age of the animal in the cell
-    *food_age;   // starvation age of the animal in the cell
+struct wator_world {   // WatorWorld: one side of a tile's double buffer
+  u8  *grid;                 // WATOR_* per cell, 2 bits, Morton order
+  u16 *proc_age, *food_age;  // ages of the animal in the cell
 };
 
-struct wator {        // Wator, opaque in wator.h
-  i32
-    s_rows,      // grid rows
-    s_cols;      // grid columns
+struct wator_tile {    // WatorTile: one 2^t x 2^t tile
+  i32 trow, tcol, slot, owner;  // position, Morton rank, owning worker
+  WatorWorld world[2];   // sub-step s: world[s & 1] -> world[(s + 1) & 1]
+  u8*        claims;     // claim bits: two cells per byte
+  QuadTree   occupancy, claims_tree;
+  i32        neighbour[4];  // slots of the N, E, S, W tiles, -1 at the edge
+  void*      mem;        // the tile's block: every pointer above
+};
 
+struct wator_tiling {  // WatorTiling: the tile grid
+  i32 t, s_tile_rows, s_tile_cols, s_tiles;
+  WatorTile* tiles;      // in slot (Morton) order
+  i32*       slot_of;    // [trow * s_tile_cols + tcol] -> slot
+  u8*        blocks;     // the tile blocks, back to back
+  QuadTree   parent;     // animals per tile
+};
+
+struct wator {         // Wator, opaque in wator.h
+  i32 s_rows, s_cols;
   WatorParams params;
-  WatorWorld  world[2];  // sub-step s: world[s & 1] -> world[(s + 1) & 1]
-
-  u8*   claims;  // claim bits, block-major: two cells per byte
-  void* mem;     // one allocation backing every array above
+  WatorTiling tiling;
+  void*       mem;       // the one allocation behind all of the above
 };
 ```
 
 The claims are written in pass 1 and read in pass 2 of the same
-sub-step, so a single array serves both buffers.
+sub-step, so a single array per tile serves both buffers.
 
-The quad trees are instantiated independently -- one for each pass,
-same shape, separate lifetimes:
+The quad trees are instantiated per tile -- one occupancy and one claims
+tree for each, same shape, separate lifetimes -- plus one parent tree over
+the tiles (@layout). All of them share one node shape:
 
 ```c
 struct quad_tree {
   u32 s_nodes;  // node count, root included
   u32* nodes;   // occupancy tree: leaf = 4x4 type mask, internal = animal count
                 // claims tree:    leaf and internal = claimed-cell count
+                // parent tree:    leaf = animals in a tile, internal = sum
 };
 ```
 
-Both arrays of a world are stored block-major (the layout of @layout).
-With $s_"br" = ceil(C \/ 4)$ blocks per block-row -- derived from
-`s_cols`, not stored -- a cell `(r, c)` has the cell index
-`i = (r / 4 * s_br + c / 4) * 16 + (r % 4) * 4 + c % 4`, which indexes
-the ages directly. The grid packs two bits per cell, four cells per
-byte: cell $i$ is in byte $i \/ 4$ -- one byte per block row, four bytes
-per block -- at shift $2 (i mod 4)$; a read is a shift-mask, a write a
-read-modify-write of the byte. The claims pack four bits per cell, two
-cells per byte: byte $i \/ 2$, shift $4 (i mod 2)$. The word variants
+A cell `(r, c)` is addressed by its tile and a local index. The tile is
+`tiles[slot_of[(r >> t) * s_tile_cols + (c >> t)]]`, one table load,
+needed only when a neighbour lies across a tile edge; inside the tile,
+the local index is `l = morton(r & (2^t - 1), c & (2^t - 1))` --
+`morton` puts the bits of the row at the odd positions and those of the
+column at the even ones, the same interleaving as the quad tree -- which
+indexes the ages directly. The grid packs two bits per cell, four cells
+per byte: cell $l$ is in byte $l \/ 4$ -- one $2 times 2$ quad per byte,
+four bytes per $4 times 4$ block -- at shift $2 (l mod 4)$; a read is a
+shift-mask, a write a read-modify-write of the byte. The claims pack four
+bits per cell, two cells per byte: byte $l \/ 2$, shift $4 (l mod 2)$.
+A block is 16 consecutive cells, and $l \/ 16$ is its leaf in the tile's
+trees. The world is stored as given, rows by columns: the tiles are
+symmetric in both axes, so nothing is gained by transposing tall worlds.
+The word variants
 -- `u32*` grid, `u64*` claims, one word per block -- are the
 considerations of @layout, not the choice: the grid's four bytes per
 block already _are_ the block's `u32` in memory, so that variant only
 changes the access width; with `u64*`, a whole block's claims are one
 atomic RMW instead of eight. Whether they pay off is a Results question.
 
-Sub-step $s$ reads `world[s & 1]` and writes `world[(s + 1) & 1]`, grid
-and ages alike. The claims and the claims tree are `memset`-cleared
+Sub-step $s$ reads `world[s & 1]` and writes `world[(s + 1) & 1]` of
+every tile, grid and ages alike. The ages are `u16`: the assignment does
+not bound the `GEN` parameters, so the input is rejected when one does
+not fit, and an age saturates at its parameter instead of wrapping. The claims and the claims tree are `memset`-cleared
 before pass 1; the occupancy tree persists, kept
 current by pass 2.
 
@@ -317,16 +336,15 @@ nibbles:
   ),
   [
     A byte holds the claims of two horizontal neighbours of the same
-    block, $(r, c)$ and $(r, c+1)$ with $c$ even: two nibbles, four
-    direction bits each -- an optimal layout, with every bit of every
-    byte allocated. A block's claims are 8 consecutive bytes; cell
-    $(r, c)$ is in byte
-    `(r / 4 * s_br + c / 4) * 8 + (r % 4) * 2 + (c % 4) / 2`, nibble
-    shift $4 (c mod 2)$.
+    $2 times 2$ quad, $(r, c)$ and $(r, c+1)$ with $c$ even -- the top or
+    the bottom half of the quad: two nibbles, four direction bits each --
+    an optimal layout, with every bit of every byte allocated. A quad's
+    claims are 2 consecutive bytes and a block's 8; the cell with index
+    $i$ is in byte $i \/ 2$, nibble shift $4 (c mod 2)$.
 
     A claim byte is written by up to three workers: the east and west
     claimants of the home row, and the north and south claimants from the
-    rows above and below -- which, near a zone boundary, live in the
+    cells above and below -- which, near a zone boundary, live in the
     neighbouring worker's zone. Interior bytes of a zone are
     single-writer.
   ],
@@ -340,8 +358,9 @@ newborn), derived from the `src` age and the `GEN_PROC` parameter.
 
 == The quad trees
 
-There are two trees, one per pass, and they share one node shape: a
-flat array of `u32`, one word per node. In both, a node with
+Each tile has two trees, one per pass, and they share one node shape: a
+flat array of `u32`, one word per node, depth $t - 2$ (the leaves are the
+tile's $4 times 4$ blocks). In both, a node with
 `value == 0` has nothing below it, so the descent skips it without
 touching its children.
 
@@ -350,7 +369,7 @@ touching its children.
   is the $4 times 4$ type mask (two bits per cell: empty, rock, rabbit,
   fox); above the leaves it is the number of animals in the subtree.
   A leaf holding only rocks and empty cells is skipped by its parent's
-  zero count. Pass 1 descends from the root and visits only leaves
+  zero count. Pass 1 descends from each root and visits only leaves
   with animals -- it walks animals, not cells, $O(A)$ visited nodes
   under the $log_4 N$ descent.
 - *The claims tree* (for pass 2): every node is a count. A leaf's
@@ -368,38 +387,109 @@ it rewrites the two cells' fields of the type masks of the leaf the
 animal left and the leaf it arrived in, and adjusts the counts on both
 paths up -- it already touches both cells as a mover; an animal that
 dies only clears its cell. The claims counts reset with one `memset`
-per sub-step: at $N = 40 000$ the tree is about 2 500 leaves plus
-their internal nodes, roughly 13 KB of `u32`, which fits in L1/L2 --
-which is why no epoch or double-buffering scheme is worth its code
-here.
+per tile per sub-step, by the tile's owner: a $128 times 128$ tile has
+1 024 leaves plus 341 internal nodes, about 5.5 KB of `u32`, which fits
+in L1 -- which is why no epoch or double-buffering scheme is worth its
+code here.
 
 A block's claims may come from up to four neighbouring blocks -- a cell
 in a block's corner can be claimed from the block's north, east, south
 and west neighbours -- so pass 2 may need to load a neighbouring block:
-up to three, in the corner cases. The blocks are small and contiguous
-in the leaf array, so the neighbour loads are nearby reads, not tree
-walks.
+up to three, in the corner cases. A neighbour block in the same tile is
+index arithmetic on the Morton code; one across a tile edge goes through
+the tile's `neighbour` link to the neighbouring tile, and may belong to
+another worker. About $4 \/ 2^t$ of the cells sit on a tile edge, which is what
+keeps $t$ from being small (@layout).
 
 #note-box(label: "Worker count")[
-  The four in the tree is the block size (and the claim nibble width),
-  not a constraint on the worker count. Zones are still horizontal row
-  strips, so $T = 1, 2, 4, 8, 16$ all fit the tree unchanged: each worker
-  descends only into the leaves overlapping its rows.
+  The four in the tree is the fan-out of every quad (and the claim
+  nibble width), not a constraint on the worker count. A zone is a run
+  of tile slots, of any length, cut by the load balancer (@balance), so
+  any $T$ fits; the tile count only has to be a few times $T$. Zones are
+  whole tiles, so no two workers share a tile's grid bytes, claim bytes
+  or trees -- except for writes across a tile edge into a neighbour's
+  tile (claims in pass 1, departures in pass 2), which are atomic. Only
+  the N, E, S and W tiles are ever involved: animals move orthogonally.
 ]
 
-== Memory layout: blocks, not rows <layout>
+== Memory layout: tiles of quads <layout>
 
-The cell array and the claim array are stored block-major rather than
-row-major. The world is cut into $4 times 4$ blocks; the array is a
-contiguous sequence of blocks, ordered block-row by block-row; inside a
-block, the four rows are consecutive -- a 4-byte run of the grid (and
-an 8-byte run of the claims) covering 16 cells.
-A block is then one contiguous read, and its neighbours -- the blocks
-sharing its edges, the ones a corner claim needs -- are the next reads
-over in the same block-row or one block-row stride away, not strided
-walks through a row-major matrix. The trees index this layout directly:
-the leaf children of a node at `(block_row, block_col)` are four
-consecutive leaves, and a leaf is addressed by `(r / 4, c / 4)` alone.
+The cell array, the ages and the claim array are stored in tiles of
+$2^t times 2^t$ cells, each tile in quad (Z / Morton) order. Inside a
+tile, the cells are cut into four quadrants, each quadrant into four, and
+so on down to single cells; at every level a quad is one contiguous run,
+its four children in the order top-left, top-right, bottom-left,
+bottom-right. No level is a row-major matrix of blocks: a $2 times 2$
+quad is one grid byte, a $4 times 4$ block is a 4-byte run of the grid
+(and an 8-byte run of the claims) covering 16 cells, and every larger
+quad is the four quads below it back to back. This is the order of the
+tile's quad-tree leaves, so the arrays and the trees index each other
+with no translation, and every subtree is one sequential stream of the
+grid, the ages and the claims.
+
+*Why tiles, not one square.* A single quad tree over the whole world
+needs a $2^k times 2^k$ square, and so would every array: a
+$1100 times 1100$ world would pay for $2048 times 2048$ (3.5$times$), a
+$100 times 10 000$ one for $16 384^2$ (268$times$). With tiles, only the
+edge tiles are padded, by less than one tile per edge:
+
+#align(center, table(
+  columns: 4,
+  align: (left, right, right, right),
+  inset: (x: 7pt, y: 4pt),
+  table.header([*World*], [*One square*], [*Tiles, $t = 5$*], [*Tiles, $t = 7$*]),
+  [$200 times 200$],       [1.64$times$], [1.25$times$], [1.64$times$],
+  [$1100 times 1100$],     [3.47$times$], [1.04$times$], [1.10$times$],
+  [$20 000 times 20 000$], [2.68$times$], [1.00$times$], [1.01$times$],
+))
+
+*The parent tree.* The tile grid -- $ceil(R \/ 2^t) times ceil(C \/ 2^t)$
+tiles -- is itself indexed by a quad tree, a count tree whose leaf is the
+animal count of a tile (the root of that tile's occupancy tree). The
+parent is padded to a power-of-two square too, but a padded tile costs one
+zero word in the parent and no cell memory: the real tiles are stored
+densely in the parent's Morton order, padded positions skipped -- the
+slots are assigned by walking the tile quads in that order and skipping
+the quads outside the grid, $O(k)$ for $k$ tiles even for a very
+elongated world -- and a row-major slot table, one entry per real tile,
+maps `(trow, tcol)` to the tile's slot. A contiguous run of slots is
+therefore a compact 2-D region of the world -- which is what makes runs
+of slots good zones (@balance).
+
+*One allocation.* Everything the simulation keeps lives in one zeroed,
+64-byte-aligned block, carved as
+
+#align(center, text(size: 9pt)[
+  tile blocks (slot order) #sym.bar `WatorTile[k]` #sym.bar `slot_of[k]` #sym.bar parent nodes
+])
+
+and each tile block holds, widest element first so every array stays
+aligned, its two trees, the four age arrays, the two grids and the
+claims, padded to a cache line -- 158 400 bytes at $t = 7$. A worker's
+zone, a run of slots, is therefore one contiguous range of that block:
+the memory the worker is attributed, never sharing a cache line with
+another worker's. The block comes from `calloc`, which hands large blocks
+back as fresh zero pages; a page lands on the NUMA node of the thread
+that first writes it, so a worker that touches its zone first gets it
+local -- loading writes only the tiles that hold an object. A
+$20 000 times 20 000$ world reserves its 3.9 GB but, until the run
+starts, occupies about 5 MB.
+
+*Choosing $t$.* $t$ is fixed at load from $R$ and $C$ alone, and trades
+the balancer's granularity against the cost at tile edges. A neighbour
+inside the tile is index arithmetic; one across an edge is a branch plus
+a link to the neighbouring tile, and about $4 \/ 2^t$ of the cells are
+on an edge -- 23% at $t = 4$, 6% at $t = 6$. Hence $2 <= t <= 7$
+($4 times 4$ leaves at the bottom, a tile's arrays within L1/L2 at the
+top), and the largest $t$ that gives at least 64 tiles -- four per worker
+at the most workers we run, 16 (to be tuned). $T$ does not enter: the
+world is allocated when it is loaded, before the worker count is known,
+and every $T$ then runs on the same layout, which keeps the speedups
+comparable. The $20 000 times 20 000$ benchmark worlds take $t = 7$:
+$157 times 157$ tiles; the assignment's $200 times 200$ inputs take
+$t = 4$, $13 times 13$ tiles, where the edge cost is highest -- but at
+40 000 cells, synchronisation dominates anyway. The worker count is
+capped at the tile count, so every zone has at least one tile.
 
 Two packing options sit on top of this layout, and the choice between
 them is a consideration rather than a decision:
@@ -423,18 +513,19 @@ benchmark is a Results question.
 == The two passes
 
 #step-block(1, "Pass 1 -- choose", [
-  Each worker walks its rows of the occupancy tree, skipping empty
-  leaves. For each animal, compute its direction (five reads of `src`,
+  Each worker walks the occupancy trees of its tiles, skipping empty
+  tiles (a zero leaf in the parent) and empty leaves. For each animal, compute its direction (five reads of `src`,
   the starvation check before the fall-back for foxes) and record:
   - *stays* / *dies*: a departure status in the worker's own scratch --
     the animal does not touch the claim array;
   - *moves*: set its direction's bit in the destination's nibble with
-    `atomic_fetch_or` on the destination's claim byte (the block-major
-    index above), shifted by $4 (c mod 2)$. The OR is idempotent, so
+    `atomic_fetch_or` on the destination's claim byte (the tiled index
+    above), shifted by $4 (c mod 2)$. The OR is idempotent, so
     redundant sets from different claimants are harmless. If the value
     `fetch_or` returns shows the nibble was zero, this claimant is the
     cell's first: it increments the destination leaf's count in the
-    claims tree, and the counts on its path up to the root, with
+    claims tree of the destination's tile, and the counts on its path up
+    to that tile's root, with
     `atomic_fetch_add`, so pass 2 finds the cell. Later claimants see a
     non-zero nibble and leave the tree alone, so each claimed cell is
     counted exactly once.
@@ -442,16 +533,23 @@ benchmark is a Results question.
   Pass 1 therefore _builds_ the claims tree as a by-product: it is the
   one pass that knows every destination. The claim bytes and the claims
   tree are the only shared structures written. Atomicity covers the
-  zone-boundary case; interior bytes are uncontended and the fetch-or
-  is a single cached RMW.
+  zone-boundary case -- a claim across a tile edge into another worker's
+  tile; interior bytes are uncontended and the fetch-or is a single
+  cached RMW. The trees stop at the tile roots, so there is no shared
+  root for every worker to hammer.
 ])
 
 #step-block(2, "Pass 2 -- solve", [
-  Each worker walks its rows of the claims tree, visiting only blocks
+  Each worker walks the claims trees of its tiles, visiting only blocks
   with claimed cells. For each non-zero nibble: read each claimant from
   `src` by coordinate, resolve oldest-after-the-move wins (ties to the
   least hungry fox), write `dst`, and apply departures and procreation
-  at the source cells. Update the occupancy tree for every animal that
+  at the source cells. The destination's owner does all of it, even when
+  a source sits in a neighbour tile: a source holds a mover of the
+  current species, so nothing else claims it this sub-step and its `dst`
+  has no other writer, and the source's owner never needs the outcome.
+  This keeps every cross-tile access orthogonal -- no diagonal tile
+  takes part. Update the occupancy tree for every animal that
   moved or died: the type-mask fields of the cells it left and entered,
   and the animal counts on their paths up. The claims tree needs no
   upkeep: it is only read here and cleared before the next pass 1.
@@ -460,13 +558,14 @@ benchmark is a Results question.
   exactly the blocks that can have received an animal, so pass 2 is
   $O(A)$ visited work under the same $log_4 N$ descent. A claimed cell
   on a block edge may have claimants in a neighbouring block; the
-  block-by-block order loads them from the leaf array, as above -- at
-  most three neighbour blocks, in the corner cases.
+  block-by-block order loads them by their tiled index, as above -- at
+  most three neighbour blocks, in the corner cases, possibly in a
+  neighbouring tile.
 ])
 
 #note-box(label: "Sequential is T = 1")[
   Nothing changes with one worker: the atomics are uncontended, the tree
-  is walked whole, and pass 2 owns every row. The sequential run is this
+  is walked whole, and the one zone is every tile. The sequential run is this
   same algorithm, so one implementation serves every worker count, and
   the old pull kernel stays in the test suite as an independent oracle.
 ]
@@ -474,9 +573,9 @@ benchmark is a Results question.
 == Synchronisation
 
 The two-pass form also halves the cross-worker window. A claim bit
-written into my row comes from a neighbour of the cell -- distance 1, not
-distance 2 -- so pass 2's read window is one row into the neighbouring
-zone, where the pull kernel needed two (a neighbour's _choice_ depended
+written into my zone comes from a neighbour of the cell -- distance 1,
+not distance 2 -- so pass 2's read window is one cell into the
+neighbouring zone, where the pull kernel needed two (a neighbour's _choice_ depended
 on its own neighbours). The `__wator_process_sync_wait` / `__wator_process_sync_publish` protocol is
 reused with two publishes per sub-step:
 
@@ -487,7 +586,27 @@ reused with two publishes per sub-step:
 A worker's pass 2 reads claim bits its neighbours wrote in their pass 1,
 so waiting for their `progress_pass1` is the old window rule one level
 down. There is still no global barrier, and the "at least two rows per
-zone" constraint becomes "at least one".
+zone" constraint becomes "at least one tile". With zones as runs of
+tiles, a worker's neighbours are the owners of the tiles adjacent to its
+own, on all four sides, not just the strips above and below: each worker
+keeps a neighbour list, recomputed whenever the balancer moves the
+zones. The simpler alternative -- one barrier per pass -- is the first
+version to build, and the window version is worth its code only if the
+barriers show up in the measurements.
+
+== Load balancing <balance>
+
+The zones follow the animals, not the area. Every `s_rebalance_every`
+generations, after a barrier, the parent tree is rebuilt from the tiles'
+occupancy roots, its leaves are walked in slot order with a running sum,
+and the sum is cut into $T$ runs of about $A \/ T$ animals each: $O(k)$
+for $k$ tiles. A zone is only its slot range `[tile_begin, tile_end)`,
+so rebalancing moves no data -- the tiles stay where they are, and only
+their owners change. Since slots follow the parent's Morton order, a run
+is a compact region with a short boundary, which keeps the cross-zone
+claims, the only atomics that contend, few. The granularity is one tile:
+a zone's load is within one tile's count of $A \/ T$, which is why $t$ must
+leave a few tiles per worker.
 
 == Cost
 
@@ -498,9 +617,17 @@ that made it $O(R dot C\/8)$ is gone. Against the pull kernel's
 $O(R dot C)$ with a heavy constant, the win grows with sparsity -- and
 with `N_GEN`, because the foxes thin the rabbits out and long runs spend
 most of their generations in the sparse regime. The price is the two
-trees (one `u32` per $4 times 4$ leaf plus a third more for the internal
-nodes: about $N\/3$ bytes each) and the claim array (four bits per cell,
-$R dot C\/2$ bytes).
+trees per tile (one `u32` per $4 times 4$ leaf plus a third more for the
+internal nodes: about $N'\/3$ bytes each over all tiles) and the claim
+array (four bits per cell, $N'\/2$ bytes), where $N' = k dot 4^t$ is the
+cell count of the tiles, within a few percent of $R dot C$; the parent
+tree and the slot table are a few words per tile.
+
+In total that is about 9.7 bytes per cell: two worlds of grid
+(0.25 bytes each) and ages (two `u16`, 4 bytes each), the claims (0.5)
+and the trees (0.67). A $20 000 times 20 000$ world needs about 3.9 GB,
+and the ages are 8 of the 9.7 bytes: narrowing them to `u8` when every
+`GEN` parameter is below 255 would bring it down to about 2.3 GB.
 
 #pagebreak()
 
@@ -509,7 +636,9 @@ $R dot C\/2$ bytes).
 #note-box(label: "TBD")[
   The benchmark has not been run yet; this section holds the evaluation
   plan until the numbers exist. It will compare the two kernels on the
-  assignment inputs and on the unbalanced variants, for
+  assignment inputs, on the unbalanced variants and on large worlds
+  ($20 000 times 20 000$, about 3.9 GB), on the machines made available,
+  for
   $T in {1, 2, 4, 8, 16}$ workers, reporting the time of the computation
   only (I/O excluded) with speedups against the sequential run and
   against one worker. Three measurements matter beyond the headline
@@ -519,10 +648,11 @@ $R dot C\/2$ bytes).
   and a scratch-exchange variant (each worker claiming into a private
   array, merged after the wait -- no atomic at all, at the price of $T$
   claim arrays), and the leaf size ($4 times 4$ against $8 times 8$).
-  What stays open beyond that: the tree also knows where the animals are,
-  so weighted occupied leaves are the natural input to a dynamic
-  load-balancing pass, replacing the per-row counts the current
-  `rebalance` hook uses.
+  The tile layout adds three more: the tile size $t$ (edge-cell cost
+  against balancing granularity), the load balancer on the unbalanced
+  inputs (zone loads before and after a rebalance, and its period
+  `s_rebalance_every`), and one barrier per pass against the
+  neighbour-window synchronisation.
 ]
 
 #pagebreak()

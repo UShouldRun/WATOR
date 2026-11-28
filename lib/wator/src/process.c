@@ -1,7 +1,7 @@
 /*
   TODO(refactor): port to the new interface: Process -> WatorProcess,
   World -> Wator, w->p -> params, buf/Cell -> world[2]/WatorWorld; drop
-  animals_per_row; run the two-pass sub-step; block-row-aligned zones.
+  animals_per_row; run the two-pass sub-step; zones as runs of tiles.
 */
 
 #include "wator_private.h"
@@ -45,17 +45,17 @@ static void* __wator_process_worker_main(void* arg) {
 }
 
 /*
-  (Re)assigns contiguous row strips; also the hook for 2-D blocks later.
+  (Re)assigns contiguous row strips.
 
-  TODO: align strip boundaries to block-rows (multiples of 4 rows).
-  The grid is block-major: a boundary in the middle of a 4x4 block puts two
-  workers on the same 16-byte block (false sharing on grid and claims) and
-  on the same quad-tree leaf (its counts would then need atomics).
-  With aligned strips the worker cap is ceil(s_rows / 4) instead of
-  s_rows / 2 (see wator_run); 200x200 still allows 50 workers.
-  s_rows is the shorter side (inputs with rows > cols are stored
-  transposed), so the cap is set by min(R, C), as it already was for
-  wide inputs before the transposition.
+  TODO(tiles): with the tile layout a row strip is not contiguous in
+  memory: it crosses every tile of a tile row. Assign each worker a run of
+  tile slots [slot_begin, slot_end) instead, cut from the prefix sum of
+  animals per tile (the parent tree's leaves) into s_threads runs of about
+  equal load (see balance.c). A zone of whole tiles owns its tiles' grid
+  bytes, claim bytes and trees, so no two workers share them, except for
+  claims across a tile edge into another worker's tile (atomic). Recompute
+  each zone's neighbour list here: the workers owning a tile adjacent to
+  one of its tiles (see sync.c).
 */
 void __wator_process_assign_zones(Process* procs, const i32 s_rows, const i32 s_threads) {
   for (i32 i = 0; i < s_threads; i++) {

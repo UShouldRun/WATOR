@@ -1,6 +1,6 @@
 /*
   TODO(refactor): port to WatorProcess; count animals from the occupancy
-  tree instead of animals_per_row; keep boundaries block-row aligned.
+  tree instead of animals_per_row; zones as runs of tile slots.
   QuadTree (lib/quadtree) is not implemented yet.
 */
 
@@ -11,10 +11,10 @@
 /*
   Total animals in p's zone, from animals_per_row.
 
-  TODO(refactor): Process -> WatorProcess. animals_per_row is gone: count
-  from the occupancy tree (internal nodes hold animal counts; sum the nodes
-  covering the zone's block-rows). Rebalanced boundaries must stay aligned
-  to block-rows (see process.c). Depends on QuadTree, not implemented yet.
+  TODO(refactor): Process -> WatorProcess. animals_per_row is gone: the
+  zone's count is the sum of the parent tree's leaves over its tile slots
+  (each leaf = the root of that tile's occupancy tree). Depends on
+  QuadTree, not implemented yet.
 */
 i64 __wator_process_count_animals(const Process* p) {
   i64 total = 0;
@@ -29,6 +29,12 @@ i64 __wator_process_count_animals(const Process* p) {
   Barrier hook, called every s_rebalance_every generations: count animals
   per worker and, if the imbalance is large, resize the zones and move the
   animals_per_row data.
+
+  TODO(tiles): after the barrier, rebuild the parent tree from the tiles'
+  occupancy roots, walk its leaves in Morton order (slot order) with a
+  running sum, and cut it into s_threads runs of ~total / s_threads
+  animals: O(s_tiles). Nothing moves in memory, a zone is just its slot
+  range; then recompute the neighbour lists (process.c).
 */
 void __wator_process_rebalance(Process* procs, const i32 s_threads) {
   /*

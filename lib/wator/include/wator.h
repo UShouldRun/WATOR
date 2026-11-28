@@ -17,7 +17,7 @@
  * Wator is opaque to the caller; all access goes through this API.
  * With s_threads <= 1 the simulation runs sequentially on the calling
  * thread, otherwise on s_threads pthreads (clamped so that every zone
- * keeps at least two rows).
+ * keeps at least one tile).
  */
 #ifndef __WATOR_H__
 #define __WATOR_H__

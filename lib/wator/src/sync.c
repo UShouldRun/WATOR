@@ -19,9 +19,12 @@
   TODO(refactor): Process -> WatorProcess. The two-pass sub-step needs a
   second counter (progress_pass1 in the report) or a progress that counts
   passes (2 per sub-step); add the field to struct wator_process and a
-  wait/publish pair for it. With the two passes the read window is one row,
-  so the "at least two rows per zone" rule relaxes (see the zone TODO in
-  process.c: block-row alignment is the stronger constraint anyway).
+  wait/publish pair for it. With the two passes the read window is one
+  cell, so the "at least two rows per zone" rule relaxes to one tile.
+  With zones as runs of tiles (see the zone TODO in process.c) up / down
+  no longer covers the neighbours: wait on the zone's neighbour list (the
+  owners of adjacent tiles), or start with one barrier per pass and
+  measure before writing the window version.
 */
 
 /* ====================# PUBLIC #==================== */
