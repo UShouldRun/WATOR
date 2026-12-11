@@ -115,13 +115,14 @@ bool __process_run(World* w, const i32 s_threads) {
       n_created = i + 1;
     }
 
-    // If a create failed, the workers that did start are left running: they
-    // are in sync with each other and will finish the simulation on their
-    // own. We report the failure without waiting for them (their results
-    // are not trusted), so we join nothing on the failure path.
-    if (ok)
-      for (i32 i = 0; i < n_created; i++)
-        pthread_join(procs[i].thread, NULL);
+    // If a create failed, mark the missing workers as finished so the
+    // started ones never wait on them, then join before freeing procs.
+    // The result is garbage on this path; we only report the failure.
+    for (i32 i = n_created; i < s_threads; i++)
+      __sync_publish(&procs[i], 2 * w->p.s_gen);
+
+    for (i32 i = 0; i < n_created; i++)
+      pthread_join(procs[i].thread, NULL);
   }
 
   __process_destroy_all(procs, s_threads);

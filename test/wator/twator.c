@@ -129,6 +129,22 @@ static void test_simulation_parallel(void) {
   assert(wator_world_destroy(w));
 }
 
+// A 1-row world cannot be split into 2-row zones: it must still run.
+static void test_simulation_single_row(void) {
+  printf("simulation: 1-row world runs with any thread count\n");
+
+  World* w = wator_world_create();
+  assert(w);
+  assert(__test_load_str(w, "4 1 1 3 1 5 1\nRABBIT 0 0\n"));
+  assert(wator_world_run(w, 4));
+
+  char* out = __test_print_to_str(w);
+  assert(strcmp(out, "4 1 1 0 1 5 1\nRABBIT 0 3\n") == 0);
+  free(out);
+
+  assert(wator_world_destroy(w));
+}
+
 // Independent "push" reference: every rabbit picks its destination from
 // src, movers compete for the destination cell, the oldest wins.
 static void __test_ref_rabbit_step(const World* w, const i32 gen, const Cell* src, Cell* dst) {
@@ -288,6 +304,7 @@ int main(void) {
   test_world_invalid();
   test_simulation_sequential();
   test_simulation_parallel();
+  test_simulation_single_row();
   test_rabbit_conflict_post_move_age();
   test_rabbit_zones_match_reference();
 

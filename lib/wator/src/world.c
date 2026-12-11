@@ -42,6 +42,8 @@ bool wator_world_run(World* w, const i32 s_threads) {
   i32 T = s_threads;
   if (T > w->s_rows / 2)
     T = w->s_rows / 2;
+  if (T < 1)  // a 1-row world has no 2-row zone: run it on one worker
+    T = 1;
 
   return __process_run(w, T);
 }

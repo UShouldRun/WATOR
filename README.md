@@ -33,21 +33,23 @@ sharks and fish with foxes and rabbits.
 
 ### Rabbits
 - Move to empty adjacent cells (north, east, south, west)
-- Procreate every `GEN_PROC_RABBITS` generations
-- When procreating, stay in place and age resets
+- Procreate every `GEN_PROC_RABBITS` generations: when old enough and
+  moving, they leave a newborn behind and both ages reset
 
 ### Foxes
 - Try to eat a rabbit in an adjacent cell
 - If no rabbits, try to move to an empty cell
 - Starve and die after `GEN_FOOD_FOXES` generations without eating
-- Procreate every `GEN_PROC_FOXES` generations
+- Procreate every `GEN_PROC_FOXES` generations (same rule as rabbits)
 
 ### Rocks
 - Static obstacles that no animal can occupy
 
 ### Movement Selection
-Animals choose direction using: `(generation + row + col) mod 4`  
-This ensures deterministic, non-conflicting movement across the grid.
+The candidate cells are numbered clockwise from north, `0..P-1`, and the
+animal picks `(generation + row + col) mod P`. Animals that land on the
+same cell are resolved by oldest procreation age, then (foxes) least
+hungry.
 
 ## Building
 
@@ -91,9 +93,8 @@ The simulation divides the world into horizontal zones, each owned by a worker t
 
 - **Zone Assignment**: Each worker owns rows `[row_begin, row_end)` of the grid
 - **Communication**: Workers synchronize boundary rows with neighbors
-- **Load Balancing**: every `rebalance_every` generations there is
-  a barrier hook to redistribute zones by animal density
-  (counting is in place; the redistribution is a TODO)
+- **Load Balancing**: none yet; zones are static strips of equal height
+  (`__balance_rebalance` is an empty hook)
 
 The implementation follows a two-phase generation:
 1. **Rabbit sub-step**: All rabbits move and reproduce
@@ -110,9 +111,9 @@ The `examples/` directory includes:
 
 ## Performance
 
-The parallel implementation scales with thread count. 
-For large worlds, use more threads than cores to overlap 
-computation with synchronization overhead.
+`tools/bench.sh` runs every example for 1, 2, 4, 8 and 16 workers,
+diffs the output against the reference and writes a CSV of the
+simulation times (I/O excluded).
 
 # Authors
 
