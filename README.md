@@ -57,7 +57,10 @@ hungry.
 make          # build libwator.a, ecosystem and the tests
 make test     # run the test program
 make tsan     # rebuild with -fsanitize=thread and run the tests
+make clean && make STATS=1   # print per-worker work / wait times to stderr
 ```
+
+Open items and decisions are tracked in `TODO.md`.
 
 ## Usage
 

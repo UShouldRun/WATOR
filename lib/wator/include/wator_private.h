@@ -86,6 +86,12 @@ typedef struct process {
   // rows [row_begin - 1, row_end + 1): the zone plus a 1-row halo that this
   // worker recomputes itself. Size = (row_end - row_begin + 2) * s_cols.
   i8* dirs;
+
+#ifdef WATOR_STATS  // make STATS=1: per-worker timings, printed after the run
+  f64 stat_work_ms,    // computing sub-steps
+      stat_wait_ms;    // blocked in __sync_wait
+  i32 stat_first_gen;  // first generation the zone held an animal, -1 never
+#endif
 } Process;
 
 // Cell at row r, column c of a grid of s_cols columns.

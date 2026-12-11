@@ -8,6 +8,8 @@
 #   make             build everything
 #   make test        build + run the tests
 #   make tsan        rebuild with -fsanitize=thread and run the tests
+#   make STATS=1     also print per-worker work / wait times to stderr
+#                    (run `make clean` first when switching STATS on or off)
 #   make clean       remove build dirs and binaries
 
 # Compiler and flags
@@ -15,6 +17,9 @@ CC      ?= gcc
 CFLAGS  ?= -O2 -g
 override CFLAGS  += -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Ilib/wator/include -pthread
 override LDFLAGS += -pthread
+ifdef STATS
+override CFLAGS  += -DWATOR_STATS
+endif
 
 # Directory structure
 LIB      := lib/wator

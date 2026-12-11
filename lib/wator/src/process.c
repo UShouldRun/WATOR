@@ -2,6 +2,16 @@
 
 #include <stdlib.h>
 
+#ifdef WATOR_STATS
+#include <time.h>
+
+static f64 __process_now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+#endif
+
 // ====================# PRIVATE #====================
 
 // Thread body: runs every sub-step of the simulation.
@@ -12,7 +22,14 @@ static void* __process_worker_main(void* arg) {
 
   // Sub-step s: even = rabbits (A -> B), odd = foxes (B -> A).
   for (i32 s = 0; s < s_total; s++) {
+#ifdef WATOR_STATS
+    f64 t_wait = __process_now_ms();
+#endif
     __sync_wait(p, s);
+#ifdef WATOR_STATS
+    f64 t_work = __process_now_ms();
+    p->stat_wait_ms += t_work - t_wait;
+#endif
 
     Cell* src = w->buf[s & 1];
     Cell* dst = w->buf[(s + 1) & 1];
@@ -23,6 +40,12 @@ static void* __process_worker_main(void* arg) {
       __rules_fox_substep(p, s >> 1, src, dst);
 
     __sync_publish(p, s + 1);
+
+#ifdef WATOR_STATS
+    p->stat_work_ms += __process_now_ms() - t_work;
+    if (p->stat_first_gen < 0 && __balance_count_animals(p) > 0)
+      p->stat_first_gen = s >> 1;
+#endif
 
     // TODO: every s_rebalance_every generations -> barrier + __balance_rebalance
   }
@@ -54,6 +77,9 @@ bool __process_init_all(Process* procs, World* w, const i32 s_threads) {
     }
 
     atomic_init(&procs[i].progress, 0);
+#ifdef WATOR_STATS
+    procs[i].stat_first_gen = -1;
+#endif
   }
   __process_assign_zones(procs, w->s_rows, s_threads);
 
@@ -135,6 +161,18 @@ bool __process_run(World* w, const i32 s_threads) {
     for (i32 i = 0; i < n_created; i++)
       pthread_join(procs[i].thread, NULL);
   }
+
+#ifdef WATOR_STATS
+  for (i32 i = 0; i < s_threads; i++) {
+    const Process* p = &procs[i];
+    f64 total = p->stat_work_ms + p->stat_wait_ms;
+    fprintf(stderr,
+            "stats: worker %2d rows [%4d, %4d) work %10.3f ms wait %10.3f ms"
+            " (%5.1f%%) first animals at gen %d\n",
+            p->id, p->row_begin, p->row_end, p->stat_work_ms, p->stat_wait_ms,
+            total > 0 ? 100 * p->stat_wait_ms / total : 0.0, p->stat_first_gen);
+  }
+#endif
 
   __process_destroy_all(procs, s_threads);
   free(procs);
