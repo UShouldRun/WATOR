@@ -137,7 +137,9 @@ bool __process_run(World* w, const i32 s_threads) {
     // No neighbours: run the whole simulation on the calling thread.
     __process_worker_main(&procs[0]);
 
-  } else {
+  }
+#ifndef WATOR_SEQUENTIAL  // the sequential build never creates a thread
+  else {
     for (i32 i = 0; i < s_threads; i++) {
       i32 err = pthread_create(
         &procs[i].thread, NULL,
@@ -161,6 +163,9 @@ bool __process_run(World* w, const i32 s_threads) {
     for (i32 i = 0; i < n_created; i++)
       pthread_join(procs[i].thread, NULL);
   }
+#else
+  (void) n_created;
+#endif
 
 #ifdef WATOR_STATS
   for (i32 i = 0; i < s_threads; i++) {

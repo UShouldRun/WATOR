@@ -20,12 +20,17 @@ Delivery: ZIP by **December 13**, oral presentation December 15-18.
 ## To do
 
 - [ ] Lab machine: build (`-Werror` with the lab gcc), `make test`, core
-      count, then the final benchmark (`tools/bench.sh`) for v1 (commit
-      9328565) and the current version
-- [ ] Sequential baseline: say T = 1 is the sequential run, or add a
-      separate build without threads and atomics
-- [ ] Report: cut to 5 pages, fill Results with the lab numbers, add
-      difficulties; the bucket design becomes one "future work" paragraph
+      count, then the final benchmark (commands in README, Performance):
+      it rewrites `docs/results*.csv`, and recompiling the report updates
+      its tables
+- [ ] Report, after the lab run: replace the red TODO in Results (Setup)
+      with the lab CPU / cores / gcc; check that the Discussion paragraph
+      and the load-balancing numbers (dev machine) still hold; optionally
+      redo the v1/v2 table on the lab (v1 = commit 9328565); keep it at
+      5 pages
+- [x] Sequential baseline: `ecosystem-seq` (`-DWATOR_SEQUENTIAL`)
+- [x] Report cut to 5 pages; the bucket design is one "future work"
+      paragraph (full design in `docs/bucket.typ`, `docs/dag.typ`)
 - [ ] Packaging: zip with sources, makefile and report.pdf; check it
       builds from a clean unzip on the lab machine
 - [ ] Optional: cheaper kernel (rock border instead of bounds checks,

@@ -39,7 +39,12 @@ bool wator_world_destroy(World* w) {
  * @return false on allocation or thread-creation failure.
  */
 bool wator_world_run(World* w, const i32 s_threads) {
+#ifdef WATOR_SEQUENTIAL
+  i32 T = 1;  // the sequential build ignores the requested thread count
+  (void) s_threads;
+#else
   i32 T = s_threads;
+#endif
   if (T > w->s_rows / 2)
     T = w->s_rows / 2;
   if (T < 1)  // a 1-row world has no 2-row zone: run it on one worker

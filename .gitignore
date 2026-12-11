@@ -1,5 +1,6 @@
 lib/wator/build/
 test/wator/twator
 ecosystem
+ecosystem-seq
 compile_commands.json
 *.zip

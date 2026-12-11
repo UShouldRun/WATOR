@@ -2,6 +2,8 @@
 #
 # Builds:
 #   ecosystem          the program (src/main.c + libwator.a)
+#   ecosystem-seq      sequential baseline: same sources built with
+#                      -DWATOR_SEQUENTIAL (one worker, no threads, no atomics)
 #   test/wator/twator  the library tests
 #
 # Targets:
@@ -31,7 +33,11 @@ TEST_BIN := $(TEST_SRC:.c=)
 
 .PHONY: all test tsan clean
 
-all: ecosystem $(TEST_BIN)
+all: ecosystem ecosystem-seq $(TEST_BIN)
+
+# Compiled straight from the sources: its objects differ from libwator.a's.
+ecosystem-seq: src/main.c $(LIB_SRCS) $(wildcard $(LIB)/include/*.h)
+	$(CC) $(CFLAGS) -DWATOR_SEQUENTIAL src/main.c $(LIB_SRCS) -o $@ $(LDFLAGS)
 
 ecosystem: src/main.c $(LIB_BIN)
 	$(CC) $(CFLAGS) $< $(LIB_BIN) -o $@ $(LDFLAGS)
@@ -56,4 +62,4 @@ tsan: clean
 	$(MAKE) CFLAGS="-O1 -g -fsanitize=thread -Wno-attributes" LDFLAGS="-fsanitize=thread" all test
 
 clean:
-	rm -rf $(LIB)/build test/wator/twator ecosystem
+	rm -rf $(LIB)/build test/wator/twator ecosystem ecosystem-seq

@@ -11,18 +11,30 @@
 // k apart can drift up to k sub-steps apart.
 // ====================# PUBLIC #====================
 
+// The sequential build (WATOR_SEQUENTIAL) has one worker and nothing to
+// wait for: both calls compile to nothing, so it runs no atomic at all.
 void __sync_wait(const Process* p, const i32 substep) {
+#ifdef WATOR_SEQUENTIAL
+  (void) p;
+  (void) substep;
+#else
   const Process* nb[2] = { p->up, p->down };
 
   for (i32 i = 0; i < 2; i++) {
     if (!nb[i])
       continue;
     while (atomic_load_explicit(&nb[i]->progress, memory_order_acquire) < substep)
-      sched_yield();  // TODO: try pure spin / condvar and compare
+      sched_yield();  // pure spin measured: no difference (TODO.md)
   }
+#endif
 }
 
 // Marks `substep` sub-steps as done for p.
 void __sync_publish(Process* p, const i32 substep) {
+#ifdef WATOR_SEQUENTIAL
+  (void) p;
+  (void) substep;
+#else
   atomic_store_explicit(&p->progress, substep, memory_order_release);
+#endif
 }

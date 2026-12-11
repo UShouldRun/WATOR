@@ -54,7 +54,7 @@ hungry.
 ## Building
 
 ```
-make          # build libwator.a, ecosystem and the tests
+make          # build libwator.a, ecosystem, ecosystem-seq and the tests
 make test     # run the test program
 make tsan     # rebuild with -fsanitize=thread and run the tests
 make clean && make STATS=1   # print per-worker work / wait times to stderr
@@ -68,7 +68,7 @@ Open items and decisions are tracked in `TODO.md`.
 ./ecosystem [n_threads] < input_file > output_file
 ```
 
-- `n_threads`: number of parallel workers (default: 1 = sequential)
+- `n_threads`: number of parallel workers (default: 1, run on the calling thread)
 - `input_file`: the initial ecosystem state
 - `output_file`: the final ecosystem state
 
@@ -122,11 +122,22 @@ The `examples/` directory includes:
 - Large worlds (`100x100`, `200x200`)
 - Balanced and unbalanced test cases
 
+`ecosystem-seq` is the sequential baseline: the same sources built with
+`-DWATOR_SEQUENTIAL` (one worker, no threads, no atomics); it ignores
+`n_threads`.
+
 ## Performance
 
 `tools/bench.sh` runs every example for 1, 2, 4, 8 and 16 workers,
 diffs the output against the reference and writes a CSV of the
-simulation times (I/O excluded).
+simulation times (I/O excluded). The report's Results tables are read
+from these two CSVs, so after benchmarking just recompile the report:
+
+```
+CSV=docs/results.csv REPS=3 tools/bench.sh
+BIN=./ecosystem-seq THREADS=1 CSV=docs/results-seq.csv REPS=3 tools/bench.sh
+typst compile docs/report.typ
+```
 
 # Authors
 
