@@ -24,7 +24,7 @@ void __sync_wait(const Process* p, const i32 substep) {
     if (!nb[i])
       continue;
     while (atomic_load_explicit(&nb[i]->progress, memory_order_acquire) < substep)
-      sched_yield();  // pure spin measured: no difference (TODO.md)
+      sched_yield();  // pure spinning measured no faster (see TODO.md)
   }
 #endif
 }

@@ -1,6 +1,6 @@
 // The project report (at most 5 pages). Build:
 //   typst compile docs/report.typ
-// The Results tables are read from docs/results.csv and
+// The Results tables and chart are read from docs/results.csv and
 // docs/results-seq.csv, written by tools/bench.sh (see the Results
 // section), so re-running the benchmark and recompiling updates them.
 // The design notes of the unfinished bucket rewrite are in bucket.typ and
@@ -196,10 +196,112 @@ reference outputs.
 #let fmt-ms(x) = if x == none { [--] } else if x < 100 { fixed(x, 1) } else { fixed(x, 0) }
 #let fmt-x(x) = fixed(x, 2)
 
+// Speedup against the sequential build, one line per input, plus the
+// ideal line. Workers are evenly spaced (1, 2, 4, 8, 16). Colours: the
+// first four categorical slots of the dataviz reference palette, in fixed
+// order (validated: CVD and normal-vision separation pass; contrast is
+// below 3:1, so every line carries a direct label and Table 2 holds the
+// numbers).
+#let speedup-chart(series) = {
+  let W = 250pt          // plot width
+  let H = 140pt          // plot height
+  let L = 24pt           // left margin (y ticks)
+  let T = 14pt           // top margin (y title)
+  let B = 26pt           // bottom margin (x ticks + title)
+  let R = 96pt           // right margin (end labels)
+  let ymax = 16
+  let ink = luma(25)
+  let ink2 = luma(105)
+  let grid-ink = luma(225)
+  let n = threads.len()
+  let xs = range(n).map(i => L + i * W / (n - 1))
+  let ypos(v) = T + H - v / ymax * H
+
+  // End labels, pushed apart top-down so close lines stay readable.
+  let ends = series.map(s => (s.at(0), s.at(1), s.at(2).last()))
+  ends = ends.sorted(key: e => -e.at(2))
+  let label-ys = ()
+  for e in ends {
+    let y = ypos(e.at(2))
+    if label-ys.len() > 0 { y = calc.max(y, label-ys.last() + 10pt) }
+    label-ys.push(y)
+  }
+
+  block(width: L + W + R, height: T + H + B, {
+    // Grid and y ticks.
+    for v in (0, 4, 8, 12, 16) {
+      place(top + left, line(start: (L, ypos(v)), end: (L + W, ypos(v)), stroke: 0.4pt + grid-ink))
+      place(top + left, dy: ypos(v) - 4pt, box(width: L - 5pt, align(right, text(7.5pt, fill: ink2, str(v)))))
+    }
+    place(top + left, dx: 0pt, dy: 0pt, text(7.5pt, fill: ink2)[speedup])
+    // Legend: the end labels of close lines sit near each other.
+    place(top + left, dx: L + 40pt, dy: -1pt, stack(dir: ltr, spacing: 10pt,
+      ..series.map(((name, colour, vals)) => [
+        #box(baseline: -2.6pt, line(length: 10pt, stroke: 1.5pt + colour))#h(3pt)#text(7.5pt, fill: ink, name)
+      ]),
+      [#box(baseline: -2.6pt, line(length: 10pt, stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt))))#h(3pt)#text(7.5pt, fill: ink, [ideal])],
+    ))
+    // x ticks.
+    for (i, t) in threads.enumerate() {
+      place(top + left, dx: xs.at(i) - 10pt, dy: T + H + 4pt, box(width: 20pt, align(center, text(7.5pt, fill: ink2, t))))
+    }
+    place(top + left, dx: L, dy: T + H + 15pt, box(width: W, align(center, text(7.5pt, fill: ink2)[workers])))
+
+    // Ideal speedup: reference line, dashed, secondary ink.
+    for i in range(n - 1) {
+      place(top + left, line(
+        start: (xs.at(i), ypos(int(threads.at(i)))),
+        end: (xs.at(i + 1), ypos(int(threads.at(i + 1)))),
+        stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt)),
+      ))
+    }
+    place(top + left, dx: xs.last() - 30pt, dy: ypos(16) - 2pt, text(7.5pt, fill: ink2)[ideal])
+
+    // Series lines, then markers with a surface ring.
+    for (name, colour, vals) in series {
+      for i in range(n - 1) {
+        place(top + left, line(start: (xs.at(i), ypos(vals.at(i))), end: (xs.at(i + 1), ypos(vals.at(i + 1))), stroke: 1.3pt + colour))
+      }
+    }
+    for (name, colour, vals) in series {
+      for i in range(n) {
+        place(top + left, dx: xs.at(i) - 2.6pt, dy: ypos(vals.at(i)) - 2.6pt, circle(radius: 2.6pt, fill: colour, stroke: 0.8pt + white))
+      }
+    }
+
+    // Direct labels with leader lines, in text ink.
+    for (k, e) in ends.enumerate() {
+      let (name, colour, v) = e
+      let x0 = xs.last() + 5pt
+      let ly = label-ys.at(k)
+      place(top + left, line(start: (x0, ypos(v)), end: (x0 + 9pt, ly), stroke: 0.5pt + colour))
+      place(top + left, dx: x0 + 11pt, dy: ly - 4pt, text(7.5pt, fill: ink)[#name #h(2pt) #text(fill: ink2)[#fixed(v, 1)#sym.times]])
+    }
+  })
+}
+
+#let chart-cases = (
+  ("20x20",           "20x20",   rgb("#257de0")),
+  ("100x100",         "100x100", rgb("#f47230")),
+  ("100x100_unbal01", "unbal01", rgb("#00b894")),
+  ("200x200",         "200x200", rgb("#f2a600")),
+)
+#let chart-series = chart-cases.map(((c, label, colour)) => {
+  let s = ms(seq-rows, c, "1")
+  let vals = threads.map(t => ms(par-rows, c, t))
+  if s == none or vals.any(v => v == none) { none } else { (label, colour, vals.map(v => s / v)) }
+}).filter(x => x != none)
+
 *Setup.* #todo[lab machine: CPU, cores, gcc version] Times are the
 simulation only (`clock_gettime` around `wator_world_run`, input and
 output excluded), averaged over 3 runs, all outputs identical to the
 references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
+
+#figure(
+  speedup-chart(chart-series),
+  caption: [Speedup against the sequential build (`ecosystem-seq`); unbal02
+    follows unbal01. Dashed: ideal speedup.],
+) <chart>
 
 #figure(
   table(
@@ -243,7 +345,7 @@ references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
 
 *Discussion.* The sequential build and one worker take the same time
 (@times): the parallel machinery costs nothing when there is nothing to
-wait for. The speedup grows with the world (@speedups): a $20 times 20$
+wait for. The speedup grows with the world (@chart, @speedups): a $20 times 20$
 world gives each worker one to ten rows per sub-step, too little work to
 cover the waits, while $100 times 100$ and $200 times 200$ reach
 6.5--7#sym.times at 8 workers. Past 8 workers the gain stops: these runs

@@ -96,8 +96,9 @@ The simulation divides the world into horizontal zones, each owned by a worker t
 
 - **Zone Assignment**: Each worker owns rows `[row_begin, row_end)` of the grid
 - **Communication**: Workers synchronize boundary rows with neighbors
-- **Load Balancing**: none yet; zones are static strips of equal height
-  (`__balance_rebalance` is an empty hook)
+- **Load Balancing**: zones are static strips of equal height; rows with
+  no animals nearby are copied instead of computed (measurements and
+  reasoning in the report)
 
 The implementation follows a two-phase generation:
 1. **Rabbit sub-step**: All rabbits move and reproduce
@@ -130,8 +131,9 @@ The `examples/` directory includes:
 
 `tools/bench.sh` runs every example for 1, 2, 4, 8 and 16 workers,
 diffs the output against the reference and writes a CSV of the
-simulation times (I/O excluded). The report's Results tables are read
-from these two CSVs, so after benchmarking just recompile the report:
+simulation times (I/O excluded). The report's Results tables and
+speedup chart are read from these two CSVs, so after benchmarking just
+recompile the report:
 
 ```
 CSV=docs/results.csv REPS=3 tools/bench.sh

@@ -43,9 +43,7 @@ typedef struct params {
     s_gen_proc_rabbits,  // generations until a rabbit can procreate
     s_gen_proc_foxes,    // generations until a fox can procreate
     s_gen_food_foxes,    // generations before a fox starves
-    s_gen,               // generations to simulate
-    s_threads,           // requested worker threads
-    s_rebalance_every;   // generations between load-balancing barriers
+    s_gen;               // generations to simulate
 } Params;
 
 // struct world is opaque in wator.h; this is its concrete layout.
@@ -135,9 +133,8 @@ void __sync_publish            (Process* p, const i32 substep);
 
 // ====================# BALANCE #====================
 
-// Total animals in p's zone, from animals_per_row.
+// Total animals in p's zone, from animals_per_row. Zones are static
+// strips; the report's load-balancing section explains why.
 i64  __balance_count_animals   (const Process* p);
-// Barrier hook: rebalance zones when the load is badly skewed.
-void __balance_rebalance       (Process* procs, const i32 s_threads);
 
 #endif // !__WATOR_PRIVATE_H__

@@ -46,8 +46,6 @@ static void* __process_worker_main(void* arg) {
     if (p->stat_first_gen < 0 && __balance_count_animals(p) > 0)
       p->stat_first_gen = s >> 1;
 #endif
-
-    // TODO: every s_rebalance_every generations -> barrier + __balance_rebalance
   }
 
   return NULL;
