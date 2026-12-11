@@ -81,6 +81,11 @@ typedef struct process {
   // Animals (rabbits + foxes) per row; rows with 0 are skipped.
   // Size = s_rows.
   u8* animals_per_row;
+
+  // Direction chosen by each animal in the current sub-step (pass 1), for
+  // rows [row_begin - 1, row_end + 1): the zone plus a 1-row halo that this
+  // worker recomputes itself. Size = (row_end - row_begin + 2) * s_cols.
+  i8* dirs;
 } Process;
 
 // Cell at row r, column c of a grid of s_cols columns.

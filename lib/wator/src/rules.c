@@ -65,12 +65,42 @@ static i32 __rules_animal_dir(const World *w, const Cell *src, const i32 row,
   return P > 0 ? pool[(gen + row + col) % P] : DIR_STAY;
 }
 
-// New content of cell (row, col) after the sub-step of species `species`. A
-// cell looks at who could end up in it, using only src, so every worker can
-// write only its own zone.
-static Cell __rules_cell_update(const World *w, const Cell *src, const i32 row,
-                                const i32 col, const i32 gen,
+// Direction stored by pass 1 for the animal at (row, col); row must be in
+// [row_begin - 1, row_end + 1).
+static inline i8 *__rules_dir_at(const Process *p, const i32 row,
+                                 const i32 col) {
+  return &p->dirs[(i64)(row - p->row_begin + 1) * p->world->s_cols + col];
+}
+
+// Pass 1: stores the direction of every animal of `species` in p's zone and
+// in the 1-row halo around it. The halo duplicates the neighbours' work so
+// that pass 2 needs no extra sync: it reads src up to 2 rows out, the same
+// window as before.
+static void __rules_choose(Process *p, const i32 gen, const u8 species,
+                           const Cell *src) {
+  const World *w = p->world;
+  i32 r0 = p->row_begin > 0 ? p->row_begin - 1 : 0,
+      r1 = p->row_end < w->s_rows ? p->row_end + 1 : w->s_rows;
+
+  for (i32 row = r0; row < r1; row++) {
+    bool own = row >= p->row_begin && row < p->row_end;
+    if (own && p->animals_per_row[row] == 0)
+      continue; // nobody to move; pass 2 never reads this row's dirs
+
+    for (i32 col = 0; col < w->s_cols; col++)
+      if (__rules_get(w, src, row, col).type == species)
+        *__rules_dir_at(p, row, col) =
+            (i8)__rules_animal_dir(w, src, row, col, gen, species);
+  }
+}
+
+// Pass 2: new content of cell (row, col) after the sub-step of species
+// `species`. A cell looks at who could end up in it, using only src and the
+// directions of pass 1, so every worker can write only its own zone.
+static Cell __rules_cell_update(const Process *p, const Cell *src,
+                                const i32 row, const i32 col,
                                 const u8 species) {
+  const World *w = p->world;
   i32 PG =
       species == WATOR_RABBIT ? w->p.s_gen_proc_rabbits : w->p.s_gen_proc_foxes;
 
@@ -78,7 +108,7 @@ static Cell __rules_cell_update(const World *w, const Cell *src, const i32 row,
 
   // The cell holds an animal of this species: it leaves, stays or dies.
   if (cur.type == species) {
-    i32 dir = __rules_animal_dir(w, src, row, col, gen, species);
+    i32 dir = *__rules_dir_at(p, row, col);
 
     if (dir == DIR_DIE)
       return CELL_EMPTY;
@@ -115,8 +145,7 @@ static Cell __rules_cell_update(const World *w, const Cell *src, const i32 row,
         continue;
 
       // q reaches (row, col) iff it moves in the opposite direction of dir.
-      if (__rules_animal_dir(w, src, qrow, qcol, gen, species) !=
-          ((dir + 2) & 3))
+      if (*__rules_dir_at(p, qrow, qcol) != ((dir + 2) & 3))
         continue;
 
       // A fox that lands on a rabbit eats it;
@@ -161,6 +190,8 @@ static void __rules_substep(
 ) {
   const World *w = p->world;
 
+  __rules_choose(p, gen, species, src);
+
   u8 prev_src = 0, // src count of row r - 1 (animals_per_row[r - 1] already
                    // overwritten)
      cur_src  = 0;
@@ -181,7 +212,7 @@ static void __rules_substep(
     i32 n_animals = 0;
 
     for (i32 col = 0; col < w->s_cols; col++) {
-      Cell out = __rules_cell_update(w, src, row, col, gen, species);
+      Cell out = __rules_cell_update(p, src, row, col, species);
       dst[(i64)row * w->s_cols + col] = out;
 
       n_animals += out.type == WATOR_RABBIT || out.type == WATOR_FOX;

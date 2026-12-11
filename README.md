@@ -102,6 +102,16 @@ The implementation follows a two-phase generation:
 
 This ordering ensures foxes see the updated rabbit positions after each generation.
 
+Each sub-step runs in two passes over the worker's zone:
+1. **Choose**: every animal computes its direction once and stores it in
+   the worker's `dirs` array (its rows plus a 1-row halo it recomputes
+   itself, so no extra sync is needed)
+2. **Update**: every cell reads the stored directions of its neighbours
+   to see who arrives, and resolves conflicts by age and hunger
+
+The first version recomputed each neighbour's direction from inside every
+cell (up to 5 times per animal); caching them is 1.2-1.5x faster.
+
 ## Test Files
 
 The `examples/` directory includes:

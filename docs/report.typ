@@ -202,6 +202,49 @@ neighbourhood is all zero is `memcpy`-ed instead of computed, which makes
 sparse generations cheap on the _write_ side. The read side still walks
 the whole world.
 
+== Two passes: caching the directions
+
+Pulling recomputes every animal's direction up to five times per
+sub-step: once for its own cell and once for each neighbour that asks
+"are you coming to me?". The second version splits the sub-step in two
+and keeps everything else -- strips, double buffer, sync -- unchanged:
+
++ *Choose* (`__rules_choose`): every animal of the moving species computes
+  its direction once and stores it in a per-worker byte array `dirs`
+  (0--3 for N/E/S/W, or stay, or die). Rows with no animals are skipped.
++ *Update* (`__rules_cell_update`): each cell of the zone reads the stored
+  directions of itself and its four neighbours instead of recomputing
+  them; conflict resolution by age and hunger is the same code.
+
+A cell on the first or last row of a zone needs the directions of the
+row just outside it. Each worker computes that 1-row halo itself instead
+of waiting for the neighbour to publish it, so the halo reads `src` at
+most two rows out -- the same window as before -- and the sync protocol
+does not change. `dirs` is private to its worker (zone plus two halo
+rows), so no two threads write the same cache lines.
+
+#figure(
+  table(
+    columns: 5,
+    align: (left, right, right, right, right),
+    [case], [$T$], [v1 (ms)], [v2 (ms)], [v1 / v2],
+    [100x100], [1],  [5347],  [4361],  [1.23],
+    [100x100], [16], [803],   [577],   [1.39],
+    [200x200], [1],  [20224], [16787], [1.20],
+    [200x200], [16], [2931],  [2005],  [1.46],
+    [unbal01], [16], [713],   [622],   [1.15],
+  ),
+  caption: [Pull (v1) against two passes (v2), development machine
+    (16 threads). Lab-machine numbers in the Results section.],
+) <v1v2>
+
+The gain (@v1v2) is 1.2--1.5#sym.times, less than the redundancy
+suggests. These worlds stay dense -- the 100x100 run ends with 3531
+objects in 10 000 cells -- so almost no row is skipped, and the cost
+left per cell is most likely dominated by data-dependent branches (cell type, grid
+borders) and the `% P` of the selection rule, not by the direction
+computations that were removed.
+
 #pagebreak()
 
 = Implementation 2: the bucket rewrite

@@ -49,15 +49,22 @@ bool __process_init_all(Process* procs, World* w, const i32 s_threads) {
 
     procs[i].animals_per_row = (u8*)calloc(w->s_rows ? w->s_rows : 1, sizeof(u8));
     if (procs[i].animals_per_row == NULL) {
-      for (i32 i = 0; i < s_threads; i++)
-        free(procs[i].animals_per_row);
-
+      __process_destroy_all(procs, s_threads);
       return false;
     }
 
     atomic_init(&procs[i].progress, 0);
   }
   __process_assign_zones(procs, w->s_rows, s_threads);
+
+  for (i32 i = 0; i < s_threads; i++) {
+    i64 s_dirs = (i64) (procs[i].row_end - procs[i].row_begin + 2) * w->s_cols;
+    procs[i].dirs = (i8*)calloc(s_dirs, sizeof(i8));
+    if (procs[i].dirs == NULL) {
+      __process_destroy_all(procs, s_threads);
+      return false;
+    }
+  }
 
   // Initial animals-per-row of each zone, from the loaded grid.
   for (i32 i = 0; i < s_threads; i++)
@@ -78,8 +85,12 @@ bool __process_init_all(Process* procs, World* w, const i32 s_threads) {
 }
 
 void __process_destroy_all(Process* procs, const i32 s_threads) {
-  for (i32 i = 0; i < s_threads; i++)
+  for (i32 i = 0; i < s_threads; i++) {
     free(procs[i].animals_per_row);
+    free(procs[i].dirs);
+    procs[i].animals_per_row = NULL;
+    procs[i].dirs = NULL;
+  }
 }
 
 // Runs the whole simulation: sequentially on the calling thread when
