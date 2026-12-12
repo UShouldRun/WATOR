@@ -1,6 +1,3 @@
-// TODO(refactor): port to WatorProcess and add the pass-1 progress counter
-// for the two-pass sub-step.
-
 #define _POSIX_C_SOURCE 200809L
 
 #include "wator_private.h"
@@ -8,39 +5,36 @@
 #include <sched.h>
 
 /*
-  Window rule: to run sub-step s, each neighbour must have completed at
-  least s sub-steps (so the cells I read are final). The neighbour applies
-  the same rule to me, so it cannot overwrite what I am reading before I
-  finish. Net effect: neighbours differ by at most one sub-step, and zones
-  k apart can drift up to k sub-steps apart.
-*/
-
-/*
-  TODO(refactor): Process -> WatorProcess. The two-pass sub-step needs a
-  second counter (progress_pass1 in the report) or a progress that counts
-  passes (2 per sub-step); add the field to struct wator_process and a
-  wait/publish pair for it. With the two passes the read window is one
-  cell, so the "at least two rows per zone" rule relaxes to one tile.
-  With zones as runs of tiles (see the zone TODO in process.c) up / down
-  no longer covers the neighbours: wait on the zone's neighbour list (the
-  owners of adjacent tiles), or start with one barrier per pass and
-  measure before writing the window version.
+  Window rule, per pass: to run pass n (2s = choose, 2s + 1 = solve of
+  sub-step s), every neighbour must have completed n passes.
+    choose s: the neighbours finished sub-step s - 1, so the src cells I
+              read are final, nobody still reads the dst I overwrite, and
+              my claims were cleared;
+    solve s:  the neighbours finished choose s, so every claim on my cells
+              is in.
+  A neighbour waits on me by the same rule, so it cannot start sub-step
+  s + 1 (and overwrite my src) before I finish solve s. There is no global
+  barrier: zones k apart can drift up to k passes apart.
 */
 
 /* ====================# PUBLIC #==================== */
 
-void __wator_process_sync_wait(const Process* p, const i32 substep) {
-  const Process* nb[2] = { p->up, p->down };
-
-  for (i32 i = 0; i < 2; i++) {
-    if (!nb[i])
-      continue;
-    while (atomic_load_explicit(&nb[i]->progress, memory_order_acquire) < substep)
-      sched_yield();  // TODO: try pure spin / condvar and compare
-  }
+void __wator_process_sync_wait(const WatorProcess* p, const i32 passes) {
+#ifdef WATOR_SEQUENTIAL  // one worker: nobody to wait for
+  (void) p;
+  (void) passes;
+#else
+  for (i32 i = 0; i < p->s_neighbours; i++)
+    while (atomic_load_explicit(&p->neighbours[i]->progress, memory_order_acquire) < passes)
+      sched_yield();  // pure spinning measured no faster (see TODO.md)
+#endif
 }
 
-// Marks `substep` sub-steps as done for p.
-void __wator_process_sync_publish(Process* p, const i32 substep) {
-  atomic_store_explicit(&p->progress, substep, memory_order_release);
+void __wator_process_sync_publish(WatorProcess* p, const i32 passes) {
+#ifdef WATOR_SEQUENTIAL
+  (void) p;
+  (void) passes;
+#else
+  atomic_store_explicit(&p->progress, passes, memory_order_release);
+#endif
 }

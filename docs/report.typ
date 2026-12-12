@@ -1,10 +1,12 @@
-// The project report: problem statement, the two implementations (pull
-// kernel, bucket rewrite), and their data-flow DAGs. Build:
+// The project report (at most 5 pages). Build:
 //   typst compile docs/report.typ
-// generation.svg comes from generation.dot:
-//   dot -Tsvg docs/generation.dot -o docs/generation.svg
+// The Results tables and chart are read from docs/results.csv and
+// docs/results-seq.csv, written by tools/bench.sh (see the Results
+// section), so re-running the benchmark and recompiling updates them.
+// The long design version of this report and the row-strip kernels are in
+// the git history (branches feature/bucket-grid and main).
 
-#import "template.typ": report, note-box, step-block
+#import "template.typ": report, note-box, todo
 
 #show: report.with(
   title: "Ecosystem Simulation",
@@ -17,657 +19,394 @@
   course: "Parallel Computing 2026/27",
   institution: "Faculty of Sciences · University of Porto",
   abstract: [
-    We simulate a predator-prey ecosystem -- foxes, rabbits and rocks on an
-    $R times C$ grid -- for `N_GEN` generations, with pthreads as the
-    parallel model. Two implementations are presented. The first computes
-    each new cell by _pulling_ the choices of its neighbours: correct and
-    simple, but $O(R dot C)$ per sub-step whatever the density. The second,
-    the _bucket_ rewrite, indexes the animals with a quad tree and splits
-    each sub-step into two passes -- choose, then solve -- over a packed
-    claim array, for a cost that follows the animal count. Both are the
-    same program: with one worker the parallel code is the sequential run.
-    The report states the rules and their conflict resolution, walks the
-    data-flow DAGs of a generation and of a single cell, presents the
-    parallel decomposition and its synchronisation, and closes with the
-    evaluation plan.
+    We simulate foxes, rabbits and rocks on an $R times C$ grid for `N_GEN`
+    generations with pthreads. The world is stored as square tiles in Z
+    (Morton) order, indexed by quad trees, so the work follows the animals
+    rather than the area. Each sub-step has two passes: every animal
+    _chooses_ its move and claims its destination, then every claimed cell
+    _solves_ its conflict. Workers own compact runs of tiles and wait only
+    for the owners of adjacent tiles, with no global barrier. We report
+    times and speedups for 1--16 workers against a sequential build of the
+    same code.
   ],
 )
 
-#pagebreak()
+= The problem and the approach
 
-= Introduction
+Each generation moves the rabbits first and the foxes second. An animal
+numbers its admissible neighbours $0..P-1$ clockwise from north and picks
+$(G + X + Y) mod P$; a fox prefers a cell with a rabbit, and starves
+_before_ trying an empty cell. An animal old enough to procreate that moves
+leaves a newborn behind. All animals of a species move at the same time:
+when several reach one cell, the oldest procreation age wins (ties: the
+least hungry fox), comparing the age _after_ the move, so a procreating
+animal competes as a newborn; the losers disappear.
 
-Predator and prey keep each other in check: too many rabbits and the foxes
-thrive; too many foxes and the rabbits crash, followed by the foxes. A
-cellular simulation of that loop -- Wa-Tor, after A. K. Dewdney's
-_"Water Torus"_ planet -- is a small system with exactly this dynamic, and
-it is a good parallel-programming exercise for three reasons. The rules are
-local (an animal sees only its four neighbours), so the work divides
-naturally across a grid; the generations are a strictly sequential chain, so
-the parallelism must be found *inside* a generation, not across them; and
-the population drifts -- early generations are dense, long runs end sparse
--- so a fixed division of the world ages badly. Any implementation must
-respect all three at once.
+Because the moves are simultaneous, the next world must not depend on the
+order in which cells are visited. We compute it into a second buffer: one
+generation is two *sub-steps* (rabbits, then foxes); sub-step $s$ reads
+`world[s & 1]` and writes `world[(s + 1) & 1]`. Sub-steps are a strict
+chain; inside one, the work is split in two passes:
 
-This report documents our solution for a shared-memory machine: a C11
-library (`libwator`) behind a thin `ecosystem` program, pthreads for the
-workers, and the two kernel designs we built, in the order we built them.
++ *Choose*: each animal of the moving species picks its direction from the
+  old world. What happens to its _own_ cell does not depend on the other
+  movers -- it stays (and ages), starves, or leaves the cell empty or with
+  a newborn -- so the animal writes it at once, and records its move as a
+  bit in its destination's *claim* nibble.
++ *Solve*: each claimed cell reads its claimants (at most four, its
+  neighbours) from the old world and writes the winner.
 
-#pagebreak()
+Both passes read the old world at distance 1, and every cell of the new
+world has exactly one writer. That is the parallelism, and it fixes the
+synchronisation: a solve needs the neighbours' chooses, nothing more.
 
-= Problem statement
-
-The world is a matrix of $R$ rows and $C$ columns; a cell is free or holds
-a rock, a rabbit or a fox. From an initial population the simulation
-builds `N_GEN` generations, rabbits first and foxes second in each
-generation. Three parameters rule the animals: `GEN_PROC_RABBITS` and
-`GEN_PROC_FOXES`, the ages at which the species procreates, and
-`GEN_FOOD_FOXES`, the age at which a fox starves.
-
-*Movement.* Rabbits and foxes move one cell, horizontally or vertically,
-never diagonally. A rabbit moves to an empty neighbour if it has one; a fox
-prefers a neighbour holding a rabbit (which it eats), and falls back to an
-empty cell. An animal with no admissible neighbour stays.
-
-*Selection.* When several neighbours are admissible, the animal numbers
-them $0 .. P-1$ clockwise from north and picks index
-$(G + X + Y) mod P$, where $G$ is the current generation and $(X, Y)$ its
-coordinates. The choice is deterministic and, by depending on the
-position, spreads conflicts over the grid instead of concentrating them.
-
-*Life events.* A fox that finds no adjacent rabbit first checks
-`food_age + 1 >= GEN_FOOD_FOXES` and dies of starvation _before_ trying to
-move; this ordering is the one subtlety of the rules. An animal old enough
-to procreate that _moves_ leaves a newborn in its old cell, and both
-ages reset to zero. Rocks never move and never host an animal.
-
-*Conflicts.* All animals of a species move as if at the same time: several
-may claim one cell. Only the claimant with the older procreation age
-survives; the others die. For foxes, a tie on age goes to the least hungry
-(age compared after the move, so a procreator competes as a newborn).
-The order in which the program visits the animals must not matter -- the
-conflict rule, not a visiting order, decides who lives.
-
-*Input and output.* Both are the same format: a parameter line
-(`GEN_PROC_RABBITS GEN_PROC_FOXES GEN_FOOD_FOXES N_GEN R C N`), then $N$
-object lines (`ROCK|RABBIT|FOX X Y`). Input is read from stdin, the final
-world is written to stdout in the same format.
-
-#pagebreak()
-
-= How the data flows
-
-Every rule above has a data dependency, and making them explicit is what
-both our designs rest on. An arrow $A -> B$ below means "$B$ needs $A$".
-
-#figure(
-  image("generation.svg", width: 96%),
-  caption: [Data flow of one generation. Blue: the world between sub-steps.
-    Grey dashed boxes: inputs (the parameters, the generation $G$ and the
-    coordinates $X, Y$). Dashed arrows: values copied unchanged.],
-) <generation>
-
-@generation is the contract both implementations must satisfy. Its reading
-drives everything that follows:
-
-- *Direction needs only types.* Whether an animal moves, and where, depends
-  on the _types_ of its four neighbours, on $G$ and on its own $(X, Y)$.
-  Ages enter later: to settle conflicts and to procreate, never to choose.
-- *The fox sub-step waits for the whole rabbit sub-step.* Foxes hunt in
-  the world the rabbits left, never in the world at $G$. That is the only
-  ordering the rules impose between the sub-steps.
-- *Conflicts need everyone's choice first.* A cell knows who arrives only
-  after all its neighbours have chosen, so "claims" sits after "direction"
-  for every animal -- this is what makes the simultaneous-move semantics
-  implementable.
-- *Starvation precedes movement.* The starvation check is a gate before
-  the move attempt, not a consequence of it.
-- *Procreation needs the movement outcome.* A baby is left only by an
-  animal that moved; one that stays just grows older.
-
-== One cell
-
-#grid(
-  columns: (auto, 1fr),
-  gutter: 14pt,
-  align: horizon,
-  {
-    let r = 2
-    let cell(dx, dy) = {
-      let d = calc.abs(dx) + calc.abs(dy)
-      let fill = if d == 0 { rgb("#4338ca") } else if d == 1 { rgb("#a5b4fc") } else if d == 2 { rgb("#e0e7ff") } else { white }
-      let txt  = if d == 0 { text(fill: white, weight: "bold")[c] } else if d <= 2 { text(size: 8pt)[#d] } else { [] }
-      box(width: 18pt, height: 18pt, fill: fill, stroke: 0.5pt + rgb("#94a3b8"), align(center + horizon, txt))
-    }
-    grid(
-      columns: 5, gutter: 0pt,
-      ..range(-r, r + 1).map(dy => range(-r, r + 1).map(dx => cell(dx, dy))).flatten()
-    )
-  },
-  [
-    *Distance 1* (N, E, S, W): the animals that could move into `c`.
-    *Distance 2*: _their_ neighbours, because whether a neighbour moves
-    into `c` depends on what that neighbour sees around itself.
-
-    A cell of the new world depends on the 13 cells within Manhattan
-    distance 2 of it in the old world, and on nothing else. Rows are two
-    deep in each direction -- that is why a worker reads up to two rows of
-    its neighbour zones, and why every zone keeps at least two rows.
-  ],
-)
-
-The new world is written to a separate grid (the double buffer: sub-step
-$s$ reads `buf[s & 1]` and writes `buf[(s + 1) & 1]`), so no result can
-disturb another cell's inputs within a sub-step. All cells of a sub-step
-are independent -- that is the parallelism. Chaining sub-steps is strictly
-sequential: $2 dot.c$ `N_GEN` of them, each needing the previous one.
-
-#align(center, text(size: 9.5pt)[
-  World $G = 0$ #sym.arrow rabbits #sym.arrow foxes #sym.arrow World 1 #sym.arrow rabbits #sym.arrow foxes #sym.arrow #sym.dots #sym.arrow World `N_GEN`
-])
-
-The critical path of a run is therefore load #sym.arrow init #sym.arrow
-$2 dot.c$ `N_GEN` sub-steps #sym.arrow join #sym.arrow print, whatever the
-worker count $T$ is: more workers make each sub-step shorter, not the
-chain.
-
-#pagebreak()
-
-= Implementation 1: the pull kernel
-
-The first version computes each new cell by _pulling_: every cell of `dst`
-asks, for each of its four neighbours, "would _you_ move into me?" -- and
-answers the question by re-running that neighbour's direction logic on
-the neighbour's own four neighbours. Rocks and empty cells that receive
-nobody are copied unchanged; an occupied cell writes its departure (empty,
-a newborn, or itself if it stayed).
-
-#figure(
-  image("workers.svg", width: 100%),
-  caption: [Task DAG with 3 workers and 2 generations. $R(i, s)$ / $F(i, s)$:
-    worker $i$ running sub-step $s$ on its rows. No global barrier: a worker
-    waits only on its two neighbours (`__wator_process_sync_wait`), so distant strips can
-    drift a few sub-steps apart.],
-) <workers>
-
-*Correct by construction.* A cell's answer uses only `src`, which nobody
-writes during the sub-step, so every worker can compute its rows without
-touching anyone else's -- there is no shared write at all in the kernel.
-The cost is that the 13-cell window is re-derived per cell: each of the
-four neighbour checks re-reads the neighbour's window, so a cell costs
-roughly 20--50 reads, empty or not.
-
-*Zones.* $T$ workers own horizontal strips of rows
-(`[row_begin, row_end)`); a strip's sub-step $s$ needs its own $s-1$ and
-the boundary rows of its neighbours at $s-1$ (the two-deep window again).
-Each worker publishes its progress in an atomic counter; a worker waits
-until both neighbours reached the sub-step it is about to run
-(`__wator_process_sync_wait` / `__wator_process_sync_publish`). Neighbours therefore differ by at most
-one sub-step, and there is no global barrier -- the schedule of @workers.
-Zones are capped at $R\/2$ rows each so the two-row window always fits.
-
-*Skipping empty regions.* Each worker keeps `animals_per_row`: the count
-of animals in each of its rows, updated as it writes `dst`. A row whose
-neighbourhood is all zero is `memcpy`-ed instead of computed, which makes
-sparse generations cheap on the _write_ side. The read side still walks
-the whole world.
-
-#pagebreak()
-
-= Implementation 2: the bucket rewrite
-
-The pull kernel's cost follows the area of the world. The rewrite makes
-it follow the animals instead, with three ideas: a quad tree to find the
-animals, a packed claim array to record their choices, and a two-pass
-sub-step (choose, then solve) that keeps the simultaneous-move semantics.
-It is the same program with any worker count -- with $T = 1$ it _is_ the
-sequential run; the pull kernel survives only as an independent oracle in
-the tests.
+= Algorithm and implementation
 
 == Data structures
 
-The world is a grid of tiles (@layout), and each tile is a struct of
-arrays; the ages live in their own arrays because pass 1 scans cells
-without needing them. A tile's `WatorWorld` holds everything a sub-step
-reads or writes there, and each tile keeps two of them -- the double
-buffer:
+The world is cut into square tiles of $2^t times 2^t$ cells, with $t$ the
+largest value in $2..7$ that still gives at least 64 tiles (a few per
+worker at 16 workers): $t = 3$ for $100 times 100$, $t = 4$ for
+$200 times 200$. Only the edge tiles are padded. Inside a tile, cells are
+in Z order: the local index of $("lrow", "lcol")$ interleaves their bits
+(row at the odd positions), so a $2 times 2$ quad is 4 consecutive cells
+and a $4 times 4$ block 16. Each tile is a struct of arrays:
 
 ```c
-struct wator_world {   // WatorWorld: one side of a tile's double buffer
-  u8  *grid;                 // WATOR_* per cell, 2 bits, Morton order
-  u16 *proc_age, *food_age;  // ages of the animal in the cell
+struct wator_world {            // WatorWorld: one side of the double buffer
+  u8  *grid;                    // 2 bits per cell, 4 cells (one quad) per byte
+  u16 *proc_age, *food_age;     // ages, by local index
 };
-
-struct wator_tile {    // WatorTile: one 2^t x 2^t tile
+struct wator_tile {             // WatorTile: one 2^t x 2^t tile
   i32 trow, tcol, slot, owner;  // position, Morton rank, owning worker
-  WatorWorld world[2];   // sub-step s: world[s & 1] -> world[(s + 1) & 1]
-  u8*        claims;     // claim bits: two cells per byte
-  QuadTree   occupancy, claims_tree;
-  i32        neighbour[4];  // slots of the N, E, S, W tiles, -1 at the edge
-  void*      mem;        // the tile's block: every pointer above
+  WatorWorld world[2];          // sub-step s: world[s & 1] -> world[(s+1) & 1]
+  u8* claims;                   // 4 claim bits per cell, 2 cells per byte
+  QuadTree occupancy,           // animals per 4x4 block
+           claims_tree;         // claimed cells per 4x4 block
+  i32 neighbour[4];             // slots of the N, E, S, W tiles, -1 at the edge
 };
-
-struct wator_tiling {  // WatorTiling: the tile grid
-  i32 t, s_tile_rows, s_tile_cols, s_tiles;
-  WatorTile* tiles;      // in slot (Morton) order
-  i32*       slot_of;    // [trow * s_tile_cols + tcol] -> slot
-  u8*        blocks;     // the tile blocks, back to back
-  QuadTree   parent;     // animals per tile
-};
-
-struct wator {         // Wator, opaque in wator.h
-  i32 s_rows, s_cols;
-  WatorParams params;
-  WatorTiling tiling;
-  void*       mem;       // the one allocation behind all of the above
+struct wator_process {          // WatorProcess: one worker
+  i32 tile_begin, tile_end;     // owns slots [tile_begin, tile_end)
+  _Atomic i32 progress;         // passes completed, read by neighbours
+  struct wator_process** neighbours;  // owners of adjacent tiles
 };
 ```
 
-The claims are written in pass 1 and read in pass 2 of the same
-sub-step, so a single array per tile serves both buffers.
+Tiles are stored in the Morton order of the tile grid (their *slot*), and
+everything -- tiles, slot table, all arrays -- lives in one 64-byte-aligned
+allocation, each tile's arrays contiguous and padded to a cache line. A
+`QuadTree` (a small library, `libquadtree`) is a flat array of `u32` counts,
+children of node $i$ at $4i + 1..4i + 4$, leaves in Z order; a node with 0
+has nothing below it. Neighbour indices inside a tile need no decoding: one
+coordinate of a Morton index is stepped by filling the other coordinate's
+bits so the carry (or borrow) runs through them. The code is a library
+(`libwator`: `world.c` for the layout and I/O, `rules.c` for the kernel,
+`process.c` for the workers, `sync.c`, `balance.c`) behind `src/main.c`.
 
-The quad trees are instantiated per tile -- one occupancy and one claims
-tree for each, same shape, separate lifetimes -- plus one parent tree over
-the tiles (@layout). All of them share one node shape:
+== The kernel
 
-```c
-struct quad_tree {
-  u32 s_nodes;  // node count, root included
-  u32* nodes;   // occupancy tree: leaf = 4x4 type mask, internal = animal count
-                // claims tree:    leaf and internal = claimed-cell count
-                // parent tree:    leaf = animals in a tile, internal = sum
-};
-```
+*Pass 1, choose* (`__wator_process_choose`), per tile of the zone: copy
+the 2-bit grid to the new buffer (rocks, empty cells and the other species
+carry over), then descend the occupancy tree, visiting only blocks with
+animals. An animal of the other species just copies its ages; one of the
+moving species reads its four neighbours, picks its direction and writes
+its own cell. A mover sets bit $d$ of its destination's nibble with an
+atomic `fetch_or` (the destination may be in a neighbour's tile); if the
+nibble was empty, it is the cell's first claim and also increments the
+destination block's leaf of the claims tree, so pass 2 can find it.
 
-A cell `(r, c)` is addressed by its tile and a local index. The tile is
-`tiles[slot_of[(r >> t) * s_tile_cols + (c >> t)]]`, one table load,
-needed only when a neighbour lies across a tile edge; inside the tile,
-the local index is `l = morton(r & (2^t - 1), c & (2^t - 1))` --
-`morton` puts the bits of the row at the odd positions and those of the
-column at the even ones, the same interleaving as the quad tree -- which
-indexes the ages directly. The grid packs two bits per cell, four cells
-per byte: cell $l$ is in byte $l \/ 4$ -- one $2 times 2$ quad per byte,
-four bytes per $4 times 4$ block -- at shift $2 (l mod 4)$; a read is a
-shift-mask, a write a read-modify-write of the byte. The claims pack four
-bits per cell, two cells per byte: byte $l \/ 2$, shift $4 (l mod 2)$.
-A block is 16 consecutive cells, and $l \/ 16$ is its leaf in the tile's
-trees. The world is stored as given, rows by columns: the tiles are
-symmetric in both axes, so nothing is gained by transposing tall worlds.
-The word variants
--- `u32*` grid, `u64*` claims, one word per block -- are the
-considerations of @layout, not the choice: the grid's four bytes per
-block already _are_ the block's `u32` in memory, so that variant only
-changes the access width; with `u64*`, a whole block's claims are one
-atomic RMW instead of eight. Whether they pay off is a Results question.
+*Pass 2, solve* (`__wator_process_solve`): descend the claims tree,
+visiting only blocks with claims; each claimed cell takes the winner of
+its claimants, then the block's claim bytes and the tree are cleared. Both
+passes keep the occupancy tree current (a departure or a death subtracts
+one, an arrival on an empty cell adds one), so the next pass 1 skips the
+empty blocks again. All writes except the claims stay in the worker's own
+tiles, so the grid and the ages need no atomics.
 
-Sub-step $s$ reads `world[s & 1]` and writes `world[(s + 1) & 1]` of
-every tile, grid and ages alike. The ages are `u16`: the assignment does
-not bound the `GEN` parameters, so the input is rejected when one does
-not fit, and an age saturates at its parameter instead of wrapping. The claims and the claims tree are `memset`-cleared
-before pass 1; the occupancy tree persists, kept
-current by pass 2.
+*Earlier versions.* The first two kernels used row strips and a 4-byte
+`Cell` per cell: v1 _pulled_ -- each cell recomputed the moves of its four
+neighbours, up to five direction computations per animal; v2 chose each
+move once into a per-worker array (with a 1-row halo recomputed locally)
+and was 1.2--1.5#sym.times faster. Both cost $O(R dot C)$ per sub-step.
+The tiled kernel costs $O(A dot log_4 N)$ for $A$ animals, and produces
+the same output (@versions).
 
-== The claim array
+== Division of work and synchronisation
 
-Each cell keeps four claim bits -- one per neighbour direction that chose
-to move into it (for the fox sub-step, a bit is also set when a fox
-targets the rabbit it eats). Two adjacent cells share one byte, two
-nibbles:
+$T$ workers own equal runs of slots (`__wator_process_assign_zones`:
+worker $i$ gets slots $[k i\/T, k(i+1)\/T)$ of the $k$ tiles); a run in
+Morton order is a compact 2-D region with a short boundary. A worker's
+*neighbours* are the owners of the tiles N, E, S and W of its own -- only
+they share cells within distance 1 with it. Each worker publishes the
+number of passes it has completed (`__wator_process_sync_publish`, release
+store) and, before pass $n$ ($2s$ = choose, $2s + 1$ = solve of sub-step
+$s$), waits until every neighbour has completed $n$ passes
+(`__wator_process_sync_wait`, acquire loads, `sched_yield` while waiting):
 
-#grid(
-  columns: (auto, 1fr),
-  column-gutter: 14pt,
-  align: horizon,
-  table(
-    columns: 8,
-    inset: (x: 5pt, y: 4pt),
-    align: center,
-    table.header(
-      table.cell(colspan: 4)[claims of cell $(r, c)$],
-      table.cell(colspan: 4)[claims of cell $(r, c+1)$],
-    ),
-    ..("N", "E", "S", "W", "N", "E", "S", "W").map(t => box(
-      width: 14pt,
-      height: 14pt,
-      fill: if t == "N" { rgb("#eef2f7") } else { white },
-      stroke: 0.5pt + rgb("#94a3b8"),
-      align(center + horizon, text(size: 8pt)[#t]),
-    )).flatten(),
-  ),
-  [
-    A byte holds the claims of two horizontal neighbours of the same
-    $2 times 2$ quad, $(r, c)$ and $(r, c+1)$ with $c$ even -- the top or
-    the bottom half of the quad: two nibbles, four direction bits each --
-    an optimal layout, with every bit of every byte allocated. A quad's
-    claims are 2 consecutive bytes and a block's 8; the cell with index
-    $i$ is in byte $i \/ 2$, nibble shift $4 (c mod 2)$.
+- before choose $s$: the neighbours finished sub-step $s - 1$, so the old
+  cells read are final, nobody still reads the buffer about to be
+  overwritten, and the claims were cleared;
+- before solve $s$: every claim on the worker's cells is in;
+- a neighbour cannot start sub-step $s + 1$ (overwriting the old world)
+  before this worker finishes solve $s$, by the same rule.
 
-    A claim byte is written by up to three workers: the east and west
-    claimants of the home row, and the north and south claimants from the
-    cells above and below -- which, near a zone boundary, live in the
-    neighbouring worker's zone. Interior bytes of a zone are
-    single-writer.
-  ],
-)
+There is no global barrier: neighbours differ by at most one pass and
+distant zones drift further apart (@workers). `wator_run` caps $T$ at the
+tile count, so every zone has a tile.
 
-Bits are all a claim needs to carry. When a cell resolves its nibble, the
-claimant's position follows from the direction and the cell's coordinate
-(one add), and its ages are read from `src`, immutable between the
-passes -- including the post-move rule (a procreator competes as a
-newborn), derived from the `src` age and the `GEN_PROC` parameter.
+#figure(
+  image("workers.svg", width: 92%),
+  caption: [Three workers, two generations. $R(i, s)$ / $F(i, s)$: worker
+    $i$ running a rabbit / fox sub-step (two passes). Dashed: a worker
+    waits only for its neighbours.],
+) <workers>
 
-== The quad trees
+*Sequential baseline.* `make` also builds `ecosystem-seq`: the same
+sources compiled with `-DWATOR_SEQUENTIAL`, which uses one worker over all
+the tiles, never creates a thread, compiles the synchronisation to nothing
+and the atomics to plain read-modify-writes. With one worker, `ecosystem`
+runs that same worker on the calling thread.
 
-Each tile has two trees, one per pass, and they share one node shape: a
-flat array of `u32`, one word per node, depth $t - 2$ (the leaves are the
-tile's $4 times 4$ blocks). In both, a node with
-`value == 0` has nothing below it, so the descent skips it without
-touching its children.
+== Load balancing
 
-- *The occupancy tree* (for pass 1): the word's meaning is fixed by the
-  node's level, which the descent already knows. At the leaf level it
-  is the $4 times 4$ type mask (two bits per cell: empty, rock, rabbit,
-  fox); above the leaves it is the number of animals in the subtree.
-  A leaf holding only rocks and empty cells is skipped by its parent's
-  zero count. Pass 1 descends from each root and visits only leaves
-  with animals -- it walks animals, not cells, $O(A)$ visited nodes
-  under the $log_4 N$ descent.
-- *The claims tree* (for pass 2): every node is a count. A leaf's
-  `value` is the number of _claimed_ cells in the block -- cells some
-  animal chose to move into, whether or not another chose the same
-  one; an internal node sums its children. Pass 2 goes block by
-  block, descending only into blocks with claims and resolving each
-  claimed cell's direction bits in turn. Indexing claims rather than
-  conflicts matters: a cell with a single claimant still needs pass 2
-  (to eat, reset ages, or leave a newborn), and "conflict" is a
-  property pass 2 discovers, not one it can be indexed by.
+The zones are static. On the assignment inputs we measured with
+`make STATS=1` (per-worker time computing and waiting, first generation
+with animals) why that is acceptable:
 
-Pass 2 keeps the occupancy tree current: for every animal that moves
-it rewrites the two cells' fields of the type masks of the leaf the
-animal left and the leaf it arrived in, and adjusts the counts on both
-paths up -- it already touches both cells as a mover; an animal that
-dies only clears its cell. The claims counts reset with one `memset`
-per tile per sub-step, by the tile's owner: a $128 times 128$ tile has
-1 024 leaves plus 341 internal nodes, about 5.5 KB of `u32`, which fits
-in L1 -- which is why no epoch or double-buffering scheme is worth its
-code here.
+- *Empty regions are cheap*: the occupancy tree skips empty blocks, and
+  an empty tile costs one copy of its 2-bit grid, so a worker with few
+  animals finishes early instead of scanning cells. The unbalanced inputs start
+  with every animal in rows 0--19, but the animals reach every one of 16
+  zones by generation 372 of 10 000 (under 4% of the run).
+- *The remaining waiting is not caused by density.* At 16 workers each
+  one waits 21--51% of its time on unbal01 and 22--54% on the balanced
+  input: the sub-steps
+  are short (tens of µs), each costs two synchronisation points, and our
+  machine has 8 cores for 16 threads.
 
-A block's claims may come from up to four neighbouring blocks -- a cell
-in a block's corner can be claimed from the block's north, east, south
-and west neighbours -- so pass 2 may need to load a neighbouring block:
-up to three, in the corner cases. A neighbour block in the same tile is
-index arithmetic on the Morton code; one across a tile edge goes through
-the tile's `neighbour` link to the neighbouring tile, and may belong to
-another worker. About $4 \/ 2^t$ of the cells sit on a tile edge, which is what
-keeps $t$ from being small (@layout).
+A dynamic scheme would be cheap with tiles -- a zone is only a slot range,
+so rebalancing rewrites the owners and the neighbour lists and moves no
+data -- but it would gain at most a few percent on these inputs.
 
-#note-box(label: "Worker count")[
-  The four in the tree is the fan-out of every quad (and the claim
-  nibble width), not a constraint on the worker count. A zone is a run
-  of tile slots, of any length, cut by the load balancer (@balance), so
-  any $T$ fits; the tile count only has to be a few times $T$. Zones are
-  whole tiles, so no two workers share a tile's grid bytes, claim bytes
-  or trees -- except for writes across a tile edge into a neighbour's
-  tile (claims in pass 1, departures in pass 2), which are atomic. Only
-  the N, E, S and W tiles are ever involved: animals move orthogonally.
-]
+== Correctness
 
-== Memory layout: tiles of quads <layout>
-
-The cell array, the ages and the claim array are stored in tiles of
-$2^t times 2^t$ cells, each tile in quad (Z / Morton) order. Inside a
-tile, the cells are cut into four quadrants, each quadrant into four, and
-so on down to single cells; at every level a quad is one contiguous run,
-its four children in the order top-left, top-right, bottom-left,
-bottom-right. No level is a row-major matrix of blocks: a $2 times 2$
-quad is one grid byte, a $4 times 4$ block is a 4-byte run of the grid
-(and an 8-byte run of the claims) covering 16 cells, and every larger
-quad is the four quads below it back to back. This is the order of the
-tile's quad-tree leaves, so the arrays and the trees index each other
-with no translation, and every subtree is one sequential stream of the
-grid, the ages and the claims.
-
-*Why tiles, not one square.* A single quad tree over the whole world
-needs a $2^k times 2^k$ square, and so would every array: a
-$1100 times 1100$ world would pay for $2048 times 2048$ (3.5$times$), a
-$100 times 10 000$ one for $16 384^2$ (268$times$). With tiles, only the
-edge tiles are padded, by less than one tile per edge:
-
-#align(center, table(
-  columns: 4,
-  align: (left, right, right, right),
-  inset: (x: 7pt, y: 4pt),
-  table.header([*World*], [*One square*], [*Tiles, $t = 5$*], [*Tiles, $t = 7$*]),
-  [$200 times 200$],       [1.64$times$], [1.25$times$], [1.64$times$],
-  [$1100 times 1100$],     [3.47$times$], [1.04$times$], [1.10$times$],
-  [$20 000 times 20 000$], [2.68$times$], [1.00$times$], [1.01$times$],
-))
-
-*The parent tree.* The tile grid -- $ceil(R \/ 2^t) times ceil(C \/ 2^t)$
-tiles -- is itself indexed by a quad tree, a count tree whose leaf is the
-animal count of a tile (the root of that tile's occupancy tree). The
-parent is padded to a power-of-two square too, but a padded tile costs one
-zero word in the parent and no cell memory: the real tiles are stored
-densely in the parent's Morton order, padded positions skipped -- the
-slots are assigned by walking the tile quads in that order and skipping
-the quads outside the grid, $O(k)$ for $k$ tiles even for a very
-elongated world -- and a row-major slot table, one entry per real tile,
-maps `(trow, tcol)` to the tile's slot. A contiguous run of slots is
-therefore a compact 2-D region of the world -- which is what makes runs
-of slots good zones (@balance).
-
-*One allocation.* Everything the simulation keeps lives in one zeroed,
-64-byte-aligned block, carved as
-
-#align(center, text(size: 9pt)[
-  tile blocks (slot order) #sym.bar `WatorTile[k]` #sym.bar `slot_of[k]` #sym.bar parent nodes
-])
-
-and each tile block holds, widest element first so every array stays
-aligned, its two trees, the four age arrays, the two grids and the
-claims, padded to a cache line -- 158 400 bytes at $t = 7$. A worker's
-zone, a run of slots, is therefore one contiguous range of that block:
-the memory the worker is attributed, never sharing a cache line with
-another worker's. The block comes from `calloc`, which hands large blocks
-back as fresh zero pages; a page lands on the NUMA node of the thread
-that first writes it, so a worker that touches its zone first gets it
-local -- loading writes only the tiles that hold an object. A
-$20 000 times 20 000$ world reserves its 3.9 GB but, until the run
-starts, occupies about 5 MB.
-
-*Choosing $t$.* $t$ is fixed at load from $R$ and $C$ alone, and trades
-the balancer's granularity against the cost at tile edges. A neighbour
-inside the tile is index arithmetic; one across an edge is a branch plus
-a link to the neighbouring tile, and about $4 \/ 2^t$ of the cells are
-on an edge -- 23% at $t = 4$, 6% at $t = 6$. Hence $2 <= t <= 7$
-($4 times 4$ leaves at the bottom, a tile's arrays within L1/L2 at the
-top), and the largest $t$ that gives at least 64 tiles -- four per worker
-at the most workers we run, 16 (to be tuned). $T$ does not enter: the
-world is allocated when it is loaded, before the worker count is known,
-and every $T$ then runs on the same layout, which keeps the speedups
-comparable. The $20 000 times 20 000$ benchmark worlds take $t = 7$:
-$157 times 157$ tiles; the assignment's $200 times 200$ inputs take
-$t = 4$, $13 times 13$ tiles, where the edge cost is highest -- but at
-40 000 cells, synchronisation dominates anyway. The worker count is
-capped at the tile count, so every zone has at least one tile.
-
-Two packing options sit on top of this layout, and the choice between
-them is a consideration rather than a decision:
-
-- *Cell array as `u32[]`*: one word per block -- the same two bits per
-  cell as the byte grid, so the $4 times 4$ type mask is the word.
-  Reads a whole block at once, and the leaf `value` is the loaded
-  word; single-cell access stays a shift-mask / read-modify-write, as
-  with bytes.
-- *Claim array as `u64[]`*: one word per block -- one nibble per cell,
-  all 16 cells' direction bits in a single word. The same $4 times 4$
-  grain as the cell array, so the two layouts map one-to-one; a
-  block's claims are one atomic RMW instead of eight.
-
-The byte layouts -- four cells per grid byte, two per claim byte -- are
-the alternative: narrower atomics and single-row access, more operations
-per block. The tree makes the word layouts cheap to use, because the
-leaves already work at block grain; whether they pay off in the
-benchmark is a Results question.
-
-== The two passes
-
-#step-block(1, "Pass 1 -- choose", [
-  Each worker walks the occupancy trees of its tiles, skipping empty
-  tiles (a zero leaf in the parent) and empty leaves. For each animal, compute its direction (five reads of `src`,
-  the starvation check before the fall-back for foxes) and record:
-  - *stays* / *dies*: a departure status in the worker's own scratch --
-    the animal does not touch the claim array;
-  - *moves*: set its direction's bit in the destination's nibble with
-    `atomic_fetch_or` on the destination's claim byte (the tiled index
-    above), shifted by $4 (c mod 2)$. The OR is idempotent, so
-    redundant sets from different claimants are harmless. If the value
-    `fetch_or` returns shows the nibble was zero, this claimant is the
-    cell's first: it increments the destination leaf's count in the
-    claims tree of the destination's tile, and the counts on its path up
-    to that tile's root, with
-    `atomic_fetch_add`, so pass 2 finds the cell. Later claimants see a
-    non-zero nibble and leave the tree alone, so each claimed cell is
-    counted exactly once.
-
-  Pass 1 therefore _builds_ the claims tree as a by-product: it is the
-  one pass that knows every destination. The claim bytes and the claims
-  tree are the only shared structures written. Atomicity covers the
-  zone-boundary case -- a claim across a tile edge into another worker's
-  tile; interior bytes are uncontended and the fetch-or is a single
-  cached RMW. The trees stop at the tile roots, so there is no shared
-  root for every worker to hammer.
-])
-
-#step-block(2, "Pass 2 -- solve", [
-  Each worker walks the claims trees of its tiles, visiting only blocks
-  with claimed cells. For each non-zero nibble: read each claimant from
-  `src` by coordinate, resolve oldest-after-the-move wins (ties to the
-  least hungry fox), write `dst`, and apply departures and procreation
-  at the source cells. The destination's owner does all of it, even when
-  a source sits in a neighbour tile: a source holds a mover of the
-  current species, so nothing else claims it this sub-step and its `dst`
-  has no other writer, and the source's owner never needs the outcome.
-  This keeps every cross-tile access orthogonal -- no diagonal tile
-  takes part. Update the occupancy tree for every animal that
-  moved or died: the type-mask fields of the cells it left and entered,
-  and the animal counts on their paths up. The claims tree needs no
-  upkeep: it is only read here and cleared before the next pass 1.
-
-  Pass 2 no longer scans the claim bytes: the claims tree indexes
-  exactly the blocks that can have received an animal, so pass 2 is
-  $O(A)$ visited work under the same $log_4 N$ descent. A claimed cell
-  on a block edge may have claimants in a neighbouring block; the
-  block-by-block order loads them by their tiled index, as above -- at
-  most three neighbour blocks, in the corner cases, possibly in a
-  neighbouring tile.
-])
-
-#note-box(label: "Sequential is T = 1")[
-  Nothing changes with one worker: the atomics are uncontended, the tree
-  is walked whole, and the one zone is every tile. The sequential run is this
-  same algorithm, so one implementation serves every worker count, and
-  the old pull kernel stays in the test suite as an independent oracle.
-]
-
-== Synchronisation
-
-The two-pass form also halves the cross-worker window. A claim bit
-written into my zone comes from a neighbour of the cell -- distance 1,
-not distance 2 -- so pass 2's read window is one cell into the
-neighbouring zone, where the pull kernel needed two (a neighbour's _choice_ depended
-on its own neighbours). The `__wator_process_sync_wait` / `__wator_process_sync_publish` protocol is
-reused with two publishes per sub-step:
-
-#align(center, text(size: 9pt)[
-  pass 1 #sym.arrow `progress_pass1++` #sym.arrow wait neighbours' `pass1` #sym.arrow pass 2 #sym.arrow `progress_substep++`
-])
-
-A worker's pass 2 reads claim bits its neighbours wrote in their pass 1,
-so waiting for their `progress_pass1` is the old window rule one level
-down. There is still no global barrier, and the "at least two rows per
-zone" constraint becomes "at least one tile". With zones as runs of
-tiles, a worker's neighbours are the owners of the tiles adjacent to its
-own, on all four sides, not just the strips above and below: each worker
-keeps a neighbour list, recomputed whenever the balancer moves the
-zones. The simpler alternative -- one barrier per pass -- is the first
-version to build, and the window version is worth its code only if the
-barriers show up in the measurements.
-
-== Load balancing <balance>
-
-The zones follow the animals, not the area. Every `s_rebalance_every`
-generations, after a barrier, the parent tree is rebuilt from the tiles'
-occupancy roots, its leaves are walked in slot order with a running sum,
-and the sum is cut into $T$ runs of about $A \/ T$ animals each: $O(k)$
-for $k$ tiles. A zone is only its slot range `[tile_begin, tile_end)`,
-so rebalancing moves no data -- the tiles stay where they are, and only
-their owners change. Since slots follow the parent's Morton order, a run
-is a compact region with a short boundary, which keeps the cross-zone
-claims, the only atomics that contend, few. The granularity is one tile:
-a zone's load is within one tile's count of $A \/ T$, which is why $t$ must
-leave a few tiles per worker.
-
-== Cost
-
-Per sub-step, both passes are animal-indexed: pass 1 is
-$O(A dot log_4 N)$, and pass 2 -- with the claims tree replacing the
-claim-byte scan -- is $O(A dot log_4 N)$ too, worst case; the byte scan
-that made it $O(R dot C\/8)$ is gone. Against the pull kernel's
-$O(R dot C)$ with a heavy constant, the win grows with sparsity -- and
-with `N_GEN`, because the foxes thin the rabbits out and long runs spend
-most of their generations in the sparse regime. The price is the two
-trees per tile (one `u32` per $4 times 4$ leaf plus a third more for the
-internal nodes: about $N'\/3$ bytes each over all tiles) and the claim
-array (four bits per cell, $N'\/2$ bytes), where $N' = k dot 4^t$ is the
-cell count of the tiles, within a few percent of $R dot C$; the parent
-tree and the slot table are a few words per tile.
-
-In total that is about 9.7 bytes per cell: two worlds of grid
-(0.25 bytes each) and ages (two `u16`, 4 bytes each), the claims (0.5)
-and the trees (0.67). A $20 000 times 20 000$ world needs about 3.9 GB,
-and the ages are 8 of the 9.7 bytes: narrowing them to `u8` when every
-`GEN` parameter is below 255 would bring it down to about 2.3 GB.
-
-#pagebreak()
+The test program (`make test`, also under ThreadSanitizer with
+`make tsan`) checks the course example, the quad tree, the tile layout and
+zones, and compares every generation (types, ages and occupancy counts)
+against an independent row-major "push" reference on 1500 random worlds:
+tall, wide, padded edge tiles, random ages and worker counts. A fuzz run
+compared 300 random inputs against the row-strip version, byte for byte.
+`tools/bench.sh` diffs every run against the reference outputs.
 
 = Results
 
-#note-box(label: "TBD")[
-  The benchmark has not been run yet; this section holds the evaluation
-  plan until the numbers exist. It will compare the two kernels on the
-  assignment inputs, on the unbalanced variants and on large worlds
-  ($20 000 times 20 000$, about 3.9 GB), on the machines made available,
-  for
-  $T in {1, 2, 4, 8, 16}$ workers, reporting the time of the computation
-  only (I/O excluded) with speedups against the sequential run and
-  against one worker. Three measurements matter beyond the headline
-  speedups: the dense-to-sparse drift over the 10 000 generation runs
-  (where the animal-indexed cost should hold while the area-indexed one
-  decays to `memcpy` overhead), the boundary between the atomic fetch-or
-  and a scratch-exchange variant (each worker claiming into a private
-  array, merged after the wait -- no atomic at all, at the price of $T$
-  claim arrays), and the leaf size ($4 times 4$ against $8 times 8$).
-  The tile layout adds three more: the tile size $t$ (edge-cell cost
-  against balancing granularity), the load balancer on the unbalanced
-  inputs (zone loads before and after a rebalance, and its period
-  `s_rebalance_every`), and one barrier per pass against the
-  neighbour-window synchronisation.
-]
+#let par-rows = csv("results.csv", row-type: dictionary)
+#let seq-rows = csv("results-seq.csv", row-type: dictionary)
+#let cases = ("20x20", "100x100", "100x100_unbal01", "100x100_unbal02", "200x200")
+#let labels = ("20x20", "100x100", "unbal01", "unbal02", "200x200")
+#let threads = ("1", "2", "4", "8", "16")
+#let ms(rows, c, t) = {
+  let r = rows.filter(x => x.case == c and x.threads == t)
+  if r.len() == 0 { none } else { float(r.first().min_ms) }
+}
+// x rounded to d decimals, trailing zeros kept (str(5.0) would give "5")
+#let fixed(x, d) = {
+  let s = str(calc.round(x, digits: d))
+  if d == 0 { return s }
+  let parts = s.split(".")
+  let frac = if parts.len() > 1 { parts.at(1) } else { "" }
+  parts.at(0) + "." + frac + "0" * (d - frac.len())
+}
+#let fmt-ms(x) = if x == none { [--] } else if x < 100 { fixed(x, 1) } else { fixed(x, 0) }
+#let fmt-x(x) = fixed(x, 2)
 
-#pagebreak()
+// Speedup against the sequential build, one line per input, plus the
+// ideal line. Workers are evenly spaced (1, 2, 4, 8, 16). Colours: the
+// first four categorical slots of the dataviz reference palette, in fixed
+// order (validated: CVD and normal-vision separation pass; contrast is
+// below 3:1, so every line carries a direct label and Table 2 holds the
+// numbers).
+#let speedup-chart(series) = {
+  let W = 250pt          // plot width
+  let H = 140pt          // plot height
+  let L = 24pt           // left margin (y ticks)
+  let T = 14pt           // top margin (y title)
+  let B = 26pt           // bottom margin (x ticks + title)
+  let R = 96pt           // right margin (end labels)
+  let ymax = 16
+  let ink = luma(25)
+  let ink2 = luma(105)
+  let grid-ink = luma(225)
+  let n = threads.len()
+  let xs = range(n).map(i => L + i * W / (n - 1))
+  let ypos(v) = T + H - v / ymax * H
 
-= Conclusion
+  // End labels, pushed apart top-down so close lines stay readable.
+  let ends = series.map(s => (s.at(0), s.at(1), s.at(2).last()))
+  ends = ends.sorted(key: e => -e.at(2))
+  let label-ys = ()
+  for e in ends {
+    let y = ypos(e.at(2))
+    if label-ys.len() > 0 { y = calc.max(y, label-ys.last() + 10pt) }
+    label-ys.push(y)
+  }
 
-The rules of Wa-Tor are local, but their conflict semantics force care:
-"everyone moves at the same time" only holds if conflicts are resolved by
-age rather than by visiting order, and starvation gates movement rather
-than following it. Implementation 1 buys correctness from structure --
-every cell computed from the immutable old world, no shared writes -- at
-an area-indexed cost. Implementation 2 keeps the exact same semantics
-while making the cost follow the animals: a quad tree to find them, four
-claim bits packed two-cells-per-byte to record their choices, and a
-choose/solve split whose only cross-worker dependency is one boundary
-row instead of two. The sequential run is the $T = 1$ case of the same
-code, which is how we think a shared-memory program should be built: one
-algorithm, any worker count, and the interesting work in the data layout.
+  block(width: L + W + R, height: T + H + B, {
+    // Grid and y ticks.
+    for v in (0, 4, 8, 12, 16) {
+      place(top + left, line(start: (L, ypos(v)), end: (L + W, ypos(v)), stroke: 0.4pt + grid-ink))
+      place(top + left, dy: ypos(v) - 4pt, box(width: L - 5pt, align(right, text(7.5pt, fill: ink2, str(v)))))
+    }
+    place(top + left, dx: 0pt, dy: 0pt, text(7.5pt, fill: ink2)[speedup])
+    // Legend: the end labels of close lines sit near each other.
+    place(top + left, dx: L + 40pt, dy: -1pt, stack(dir: ltr, spacing: 10pt,
+      ..series.map(((name, colour, vals)) => [
+        #box(baseline: -2.6pt, line(length: 10pt, stroke: 1.5pt + colour))#h(3pt)#text(7.5pt, fill: ink, name)
+      ]),
+      [#box(baseline: -2.6pt, line(length: 10pt, stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt))))#h(3pt)#text(7.5pt, fill: ink, [ideal])],
+    ))
+    // x ticks.
+    for (i, t) in threads.enumerate() {
+      place(top + left, dx: xs.at(i) - 10pt, dy: T + H + 4pt, box(width: 20pt, align(center, text(7.5pt, fill: ink2, t))))
+    }
+    place(top + left, dx: L, dy: T + H + 15pt, box(width: W, align(center, text(7.5pt, fill: ink2)[workers])))
+
+    // Ideal speedup: reference line, dashed, secondary ink.
+    for i in range(n - 1) {
+      place(top + left, line(
+        start: (xs.at(i), ypos(int(threads.at(i)))),
+        end: (xs.at(i + 1), ypos(int(threads.at(i + 1)))),
+        stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt)),
+      ))
+    }
+    place(top + left, dx: xs.last() - 30pt, dy: ypos(16) - 2pt, text(7.5pt, fill: ink2)[ideal])
+
+    // Series lines, then markers with a surface ring.
+    for (name, colour, vals) in series {
+      for i in range(n - 1) {
+        place(top + left, line(start: (xs.at(i), ypos(vals.at(i))), end: (xs.at(i + 1), ypos(vals.at(i + 1))), stroke: 1.3pt + colour))
+      }
+    }
+    for (name, colour, vals) in series {
+      for i in range(n) {
+        place(top + left, dx: xs.at(i) - 2.6pt, dy: ypos(vals.at(i)) - 2.6pt, circle(radius: 2.6pt, fill: colour, stroke: 0.8pt + white))
+      }
+    }
+
+    // Direct labels with leader lines, in text ink.
+    for (k, e) in ends.enumerate() {
+      let (name, colour, v) = e
+      let x0 = xs.last() + 5pt
+      let ly = label-ys.at(k)
+      place(top + left, line(start: (x0, ypos(v)), end: (x0 + 9pt, ly), stroke: 0.5pt + colour))
+      place(top + left, dx: x0 + 11pt, dy: ly - 4pt, text(7.5pt, fill: ink)[#name #h(2pt) #text(fill: ink2)[#fixed(v, 1)#sym.times]])
+    }
+  })
+}
+
+#let chart-cases = (
+  ("20x20",           "20x20",   rgb("#257de0")),
+  ("100x100",         "100x100", rgb("#f47230")),
+  ("100x100_unbal01", "unbal01", rgb("#00b894")),
+  ("200x200",         "200x200", rgb("#f2a600")),
+)
+#let chart-series = chart-cases.map(((c, label, colour)) => {
+  let s = ms(seq-rows, c, "1")
+  let vals = threads.map(t => ms(par-rows, c, t))
+  if s == none or vals.any(v => v == none) { none } else { (label, colour, vals.map(v => s / v)) }
+}).filter(x => x != none)
+
+*Setup.* #todo[lab machine: CPU, cores, gcc version] Times are the
+simulation only (`clock_gettime` around `wator_run`, input and output
+excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
+
+#figure(
+  speedup-chart(chart-series),
+  caption: [Speedup against the sequential build (`ecosystem-seq`); unbal02
+    is in Table 2. Dashed: ideal speedup.],
+) <chart>
+
+#figure(
+  table(
+    columns: 6,
+    align: (left,) + (right,) * 5,
+    [workers], ..labels,
+    [seq], ..cases.map(c => fmt-ms(ms(seq-rows, c, "1"))),
+    ..threads.map(t => ([#t], ..cases.map(c => fmt-ms(ms(par-rows, c, t))))).flatten(),
+  ),
+  caption: [Execution time (ms). "seq" is `ecosystem-seq`.],
+) <times>
+
+#figure(
+  table(
+    columns: 6,
+    align: (left,) + (right,) * 5,
+    [workers], ..labels,
+    ..threads.map(t => ([#t], ..cases.map(c => {
+      let s = ms(seq-rows, c, "1")
+      let one = ms(par-rows, c, "1")
+      let x = ms(par-rows, c, t)
+      if s == none or one == none or x == none { [--] } else [#fmt-x(s / x) / #fmt-x(one / x)]
+    }))).flatten(),
+  ),
+  caption: [Speedup against the sequential build / against 1 worker.],
+) <speedups>
+
+#figure(
+  table(
+    columns: 5,
+    align: (left, right, right, right, right),
+    [case], [workers], [row strips (ms)], [tiles (ms)], [strips / tiles],
+    [100x100], [1], [4362], [3995], [1.09],
+    [100x100], [16], [558], [513], [1.09],
+    [unbal01], [1], [3655], [2962], [1.23],
+    [unbal01], [16], [508], [425], [1.20],
+    [200x200], [1], [16774], [15072], [1.11],
+    [200x200], [16], [1958], [2049], [0.96],
+  ),
+  caption: [The row-strip kernel (v2) against the tiled kernel, same
+    machine, best of 3 runs.],
+) <versions>
+
+*Discussion.* The sequential build and one worker take about the same
+time (@times): with nothing to wait for, the parallel machinery costs
+only its uncontended atomics. The speedup grows with the world (@chart,
+@speedups): a $20 times 20$ world is 25 tiles of $4 times 4$, too little
+work per pass to cover two synchronisation points, while the
+$100 times 100$ and $200 times 200$ worlds reach 6--6.5#sym.times at 8
+workers. Past 8 workers the gain flattens: these runs had 8 physical
+cores, so 16 workers share them, and each one waits a quarter to a half
+of its time. The unbalanced inputs behave like the balanced one, as the
+load-balancing measurements predicted. Against the row-strip kernel
+(@versions), the tiles are 1.1--1.2#sym.times faster on one worker, most
+on the unbalanced input, where whole blocks are empty; at 16 workers they
+stay ahead on $100 times 100$ but fall slightly behind on $200 times 200$,
+where the second synchronisation point per sub-step costs more than the
+index saves.
+
+= Difficulties and future work
+
+*The rules.* Our first sequential version matched the $5 times 5$ and
+$10 times 10$ examples but not $20 times 20$. A bisection tool
+(`tools/bisect_gen.py`) compared our run with the per-generation
+reference snapshots and found the first diverging generation, which
+exposed two subtleties: a fox starves _before_ trying an empty cell, and a
+conflict compares the age _after_ the move, so a procreating animal (age
+reset to 0) loses to a younger one that is not procreating.
+
+*One writer per cell.* The design first had the destination's owner also
+write the movers' source cells, possibly in another worker's tile; that
+lets a worker two zones away read a cell still being written.
+Noticing that a source's outcome never depends on the conflict (a loser
+just disappears) moved those writes to pass 1, by the source's owner:
+every cell then has one writer, and only the claim bits cross zones.
+
+*Performance of the index.* The first tiled build was 20% slower than the
+row strips; profiling showed 16% of the time in a bit-by-bit Morton
+encoding inside every tree update, replaced by the usual mask-and-shift
+spread.
+
+*Future work.* Moving zone boundaries at run time (cheap here: no data
+moves), tuning the tile size, and the block-wide layouts the tiles allow
+-- one `u32` of grid and one `u64` of claims per $4 times 4$ block, so a
+block's claims are one atomic operation instead of eight.

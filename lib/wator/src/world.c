@@ -50,15 +50,22 @@ bool wator_destroy(Wator* wator) {
 }
 
 /**
- * @brief Runs params.s_gen generations: sequentially when s_threads <= 1,
- *        otherwise on s_threads pthreads, clamped to the tile count so
- *        that every zone keeps at least one tile.
+ * @brief Runs params.s_gen generations on s_threads workers, clamped to
+ *        the tile count so that every zone keeps at least one tile; one
+ *        worker runs on the calling thread.
  * @return false on allocation or thread-creation failure.
  */
 bool wator_run(Wator* wator, const i32 s_threads) {
-  i32 T = s_threads < 1 ? 1 : s_threads;
+#ifdef WATOR_SEQUENTIAL
+  i32 T = 1;  // the sequential build ignores the requested thread count
+  (void) s_threads;
+#else
+  i32 T = s_threads;
+#endif
   if (T > wator->tiling.s_tiles)
     T = wator->tiling.s_tiles;
+  if (T < 1)
+    T = 1;
 
   return __wator_process_run(wator, T);
 }
@@ -132,6 +139,7 @@ bool wator_load(Wator* wator, FILE* in) {
       p->s_gen_food_foxes   < 0 || p->s_gen_food_foxes   > UINT16_MAX)
     return false;
 
+  __wator_free(wator);  // a second load replaces the first world
   if (!__wator_alloc(wator, s_rows, s_cols))
     return false;
 
@@ -159,11 +167,7 @@ bool wator_load(Wator* wator, FILE* in) {
     // Ages start at 0 (the block is zeroed).
   }
 
-  /*
-    TODO(tiles): build each tile's occupancy tree (leaf = the block's 4x4
-    type mask, internal = animals) and the parent tree from world[0], once
-    QuadTree is implemented; or leave it to process init.
-  */
+  __wator_count_tiles(wator);
 
   return true;
 
@@ -326,6 +330,31 @@ bool __wator_alloc(Wator* wator, const i32 s_rows, const i32 s_cols) {
   }
 
   return true;
+}
+
+void __wator_count_tiles(Wator* wator) {
+  const WatorTiling* tiling = &wator->tiling;
+  const u32 s_blocks = (u32)(__wator_tile_cells(tiling->t) >> 4);  // 16 cells each
+
+  for (i32 s = 0; s < tiling->s_tiles; s++) {
+    WatorTile* tile = &tiling->tiles[s];
+    quadtree_clear(&tile->occupancy);
+
+    for (u32 b = 0; b < s_blocks; b++) {
+      i32 n_animals = 0;
+      for (u32 l = b << 4; l < (b + 1) << 4; l++)
+        n_animals += __wator_world_grid_get(tile->world[0].grid, l) >= WATOR_RABBIT;  // rabbit or fox
+
+      // Block b = morton(brow, bcol): odd bits are the row, even the column.
+      u32 brow = 0, bcol = 0;
+      for (u32 bit = 0; bit < 16; bit++) {
+        brow |= ((b >> (2 * bit + 1)) & 1u) << bit;
+        bcol |= ((b >> (2 * bit))     & 1u) << bit;
+      }
+      if (n_animals > 0)
+        quadtree_add(&tile->occupancy, brow, bcol, n_animals);
+    }
+  }
 }
 
 // Frees the single block and clears the tiling, so a second call (load's

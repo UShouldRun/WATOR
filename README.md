@@ -33,30 +33,34 @@ sharks and fish with foxes and rabbits.
 
 ### Rabbits
 - Move to empty adjacent cells (north, east, south, west)
-- Procreate every `GEN_PROC_RABBITS` generations
-- When procreating, stay in place and age resets
+- Procreate every `GEN_PROC_RABBITS` generations: when old enough and
+  moving, they leave a newborn behind and both ages reset
 
 ### Foxes
 - Try to eat a rabbit in an adjacent cell
 - If no rabbits, try to move to an empty cell
 - Starve and die after `GEN_FOOD_FOXES` generations without eating
-- Procreate every `GEN_PROC_FOXES` generations
+- Procreate every `GEN_PROC_FOXES` generations (same rule as rabbits)
 
 ### Rocks
 - Static obstacles that no animal can occupy
 
 ### Movement Selection
-Animals number their admissible neighbours `0 .. P-1` clockwise from north
-and pick index `(generation + row + col) mod P`.
-This ensures deterministic, non-conflicting movement across the grid.
+The candidate cells are numbered clockwise from north, `0..P-1`, and the
+animal picks `(generation + row + col) mod P`. Animals that land on the
+same cell are resolved by oldest procreation age, then (foxes) least
+hungry.
 
 ## Building
 
 ```
-make          # build libwator.a, ecosystem and the tests
+make          # build libwator.a, libquadtree.a, ecosystem, ecosystem-seq and the tests
 make test     # run the test program
 make tsan     # rebuild with -fsanitize=thread and run the tests
+make clean && make STATS=1   # print per-worker work / wait times to stderr
 ```
+
+Open items and decisions are tracked in `TODO.md`.
 
 ## Usage
 
@@ -64,7 +68,7 @@ make tsan     # rebuild with -fsanitize=thread and run the tests
 ./ecosystem [n_threads] < input_file > output_file
 ```
 
-- `n_threads`: number of parallel workers (default: 1 = sequential)
+- `n_threads`: number of parallel workers (default: 1, run on the calling thread)
 - `input_file`: the initial ecosystem state
 - `output_file`: the final ecosystem state
 
@@ -88,19 +92,39 @@ Same format as input, showing final state.
 
 ## Parallel Implementation
 
-The simulation divides the world into horizontal zones, each owned by a worker thread:
+The world is stored as square tiles of `2^t x 2^t` cells (`t` from the
+world size: the largest tile that still gives 64 tiles), cells inside a
+tile in Z (Morton) order: 2 bits of type per cell, `u16` ages in their
+own arrays, everything in one aligned allocation. Each tile has two
+quad trees over its 4x4 blocks: the *occupancy* tree (animals per
+block) and the *claims* tree (claimed cells per block), so both passes
+skip empty blocks.
 
-- **Zone Assignment**: Each worker owns rows `[row_begin, row_end)` of the grid
-- **Communication**: Workers synchronize boundary rows with neighbors
-- **Load Balancing**: every `rebalance_every` generations there is
-  a barrier hook to redistribute zones by animal density
-  (counting is in place; the redistribution is a TODO)
+- **Zone Assignment**: each worker owns a run of tiles in Morton order
+  (a compact 2-D region), `[tile_begin, tile_end)`
+- **Communication**: a worker reads its neighbours' boundary cells and
+  writes claim bits into their tiles; its neighbours are the owners of
+  the tiles N, E, S, W of its own
+- **Load Balancing**: zones are static runs of equal length; empty
+  blocks are skipped by the quad trees (measurements and reasoning in
+  the report)
 
 The implementation follows a two-phase generation:
 1. **Rabbit sub-step**: All rabbits move and reproduce
 2. **Fox sub-step**: Foxes hunt, move, and reproduce
 
 This ordering ensures foxes see the updated rabbit positions after each generation.
+
+Each sub-step runs in two passes, with a publish after each:
+1. **Choose**: every animal picks its direction, writes its own cell
+   (stays, dies, leaves it empty or leaves a newborn) and sets its bit in
+   the destination's claim nibble (atomic `fetch_or`, the only write
+   that may cross into another worker's tile)
+2. **Solve**: after the neighbours' choose, every claimed cell takes the
+   oldest claimant (after the move), ties to the least hungry fox
+
+There is no global barrier: a worker only waits for its neighbours to
+finish the pass before (see `sync.c`).
 
 ## Test Files
 
@@ -109,11 +133,23 @@ The `examples/` directory includes:
 - Large worlds (`100x100`, `200x200`)
 - Balanced and unbalanced test cases
 
+`ecosystem-seq` is the sequential baseline: the same sources built with
+`-DWATOR_SEQUENTIAL` (one worker, no threads, no sync, no atomics); it ignores
+`n_threads`.
+
 ## Performance
 
-The parallel implementation scales with thread count. 
-For large worlds, use more threads than cores to overlap 
-computation with synchronization overhead.
+`tools/bench.sh` runs every example for 1, 2, 4, 8 and 16 workers,
+diffs the output against the reference and writes a CSV of the
+simulation times (I/O excluded). The report's Results tables and
+speedup chart are read from these two CSVs, so after benchmarking just
+recompile the report:
+
+```
+CSV=docs/results.csv REPS=3 tools/bench.sh
+BIN=./ecosystem-seq THREADS=1 CSV=docs/results-seq.csv REPS=3 tools/bench.sh
+typst compile docs/report.typ
+```
 
 # Authors
 

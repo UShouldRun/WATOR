@@ -1,6 +1,6 @@
 #include "quadtree_private.h"
 
-#include <stdlib.h>
+#include <string.h>
 
 /* ====================# QUADTREE #==================== */
 
@@ -19,8 +19,9 @@ u64 quadtree_s_nodes(const u32 s_rows, const u32 s_cols) {
   if (depth > QUADTREE_MAX_DEPTH)
     return 0;
 
+  // 1 + 4 + ... + 4^depth = (4^(depth + 1) - 1) / 3; 4^k is 1 << 2k.
   const u64 s_nodes = ((1ull << (2 * (depth + 1))) - 1) / 3;
-  return s_nodes > UINT32_MAX ? 0 : s_nodes;
+  return s_nodes > UINT32_MAX ? 0 : s_nodes;  // node indices are u32
 }
 
 QuadTree quadtree_init(u32* nodes, const u32 s_rows, const u32 s_cols) {
@@ -33,75 +34,44 @@ QuadTree quadtree_init(u32* nodes, const u32 s_rows, const u32 s_cols) {
     .s_cols  = s_cols,
     .depth   = __quadtree_depth(s_rows, s_cols),
     .s_nodes = (u32)s_nodes,
-    .nodes   = nodes
+    .nodes   = nodes,
   };
 }
 
-QuadTree quadtree_create(const u32 s_rows, const u32 s_cols) {
-  const u32 dimension = s_rows >= s_cols ? s_rows : s_cols;
-
-  u8 depth = 0;
-  for (
-    ;
-    (1 << depth) < dimension;
-    depth++
-  );
-  if (depth > QUADTREE_MAX_TREE_DEPTH)
-    return QUADTREE_NULL;
-
-  // s_nodes = (4^(depth + 1) - 1) / 3
-  const u32 s_nodes = ((1ull << (2 * (depth + 1))) - 1) / 3;
-
-  u32* nodes = (u32*)calloc(s_nodes, sizeof(u32));
-  if (nodes == NULL)
-    return QUADTREE_NULL;
-
-  return (QuadTree){
-    .s_rows  = s_rows,
-    .s_cols  = s_cols,
-    .depth   = depth,
-    .s_nodes = s_nodes,
-    .nodes   = nodes
-  };
+void quadtree_clear(QuadTree* tree) {
+  memset(tree->nodes, 0, (u64)tree->s_nodes * sizeof(u32));
 }
 
-void quadtree_clear(QuadTree tree) {
-  (void)memset(tree.nodes, 0, tree.s_nodes * sizeof(u32));
+u32 quadtree_total(const QuadTree* tree) {
+  return tree->nodes[0];
 }
 
-u32 quadtree_total(const QuadTree tree) {
-  return tree.nodes[0];
+u32 quadtree_leaf_base(const QuadTree* tree) {
+  return (u32)(((1ull << (2 * tree->depth)) - 1) / 3);
 }
 
 /* ====================# LEAF #==================== */
 
-u32 quadtree_leaf_get(const QuadTree tree, const u32 row, const u32 col) {
-  return __atomic_read_n(&tree.nodes[__quadtree_leaf_index(tree, row, col)], __ATOMIC_RELAXED);
-}
-
-void quadtree_leaf_set(QuadTree tree, const u32 row, const u32 col, const u32 word) {
-  __atomic_store_n(&tree.nodes[__quadtree_leaf_index(tree, row, col)], word, __ATOMIC_RELAXED);
+// Atomic unless built single-threaded (WATOR_SEQUENTIAL, ecosystem-seq).
+static inline u32 __quadtree_fetch_add(u32* node, const u32 d) {
+#ifdef WATOR_SEQUENTIAL
+  const u32 old = *node;
+  *node = old + d;
+  return old;
+#else
+  return __atomic_fetch_add(node, d, __ATOMIC_RELAXED);
+#endif
 }
 
 u32 quadtree_add(QuadTree* tree, const u32 row, const u32 col, const i32 delta) {
-  u32 index = __quadtree_leaf_index(*tree, row, col);
-  const u32 d = (u32)delta; // 2's complement wrap: negative deltas subtract
+  u32 index = __quadtree_leaf_index(tree, row, col);
+  const u32 d = (u32)delta;  // two's complement: a negative delta subtracts
 
-  const u32 old = __atomic_fetch_add(&tree->nodes[index], d, __ATOMIC_RELAXED);
-  while (i > 0) {
-    i = (i - 1) / 4;
-    __atomic_fetch_add(&tree->nodes[index], d, __ATOMIC_RELAXED);
+  const u32 old = __quadtree_fetch_add(&tree->nodes[index], d);
+  while (index > 0) {
+    index = (index - 1) / 4;  // parent
+    __quadtree_fetch_add(&tree->nodes[index], d);
   }
 
   return old;
-}
-
-void quadtree_path_add(QuadTree* tree, const u32 row, const u32 col, const i32 delta) {
-  u32 index = __quadtree_leaf_index(*tree, row, col);
-  const u32 d = (u32)delta; // 2's complement wrap: negative deltas subtract
-
-  while (i > 0) {
-    i = (i - 1) / 4;
-    __atomic_fetch_add(&tree->nodes[index], d, __ATOMIC_RELAXED);
-  }
 }

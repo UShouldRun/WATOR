@@ -1,142 +1,137 @@
-/*
-  TODO(refactor): port to the new interface: Process -> WatorProcess,
-  World -> Wator, w->p -> params, buf/Cell -> world[2]/WatorWorld; drop
-  animals_per_row; run the two-pass sub-step; zones as runs of tiles.
-*/
-
 #include "wator_private.h"
 
 #include <stdlib.h>
 
+#ifdef WATOR_STATS
+#include <time.h>
+
+static f64 __wator_process_now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+// Runs `call`, adding its time to `into`.
+#define __WATOR_TIMED(into, call)                     \
+  do {                                                \
+    f64 __t0 = __wator_process_now_ms();              \
+    call;                                             \
+    (into) += __wator_process_now_ms() - __t0;        \
+  } while (0)
+#else
+#define __WATOR_TIMED(into, call) call
+#endif
+
 /* ====================# PRIVATE #==================== */
 
-// Thread body: runs every sub-step of the simulation.
+/*
+  Thread body: runs every sub-step of the simulation, two passes each.
+  Sub-step s: even = rabbits, odd = foxes; world[s & 1] -> world[(s + 1) & 1].
+*/
 static void* __wator_process_worker_main(void* arg) {
-  Process* p = arg;
-  World* w = p->world;
-  i32 s_total = 2 * w->p.s_gen;
+  WatorProcess* p = arg;
+  const i32 s_total = 2 * p->wator->params.s_gen;
 
-  // Sub-step s: even = rabbits (A -> B), odd = foxes (B -> A).
   for (i32 s = 0; s < s_total; s++) {
-    __wator_process_sync_wait(p, s);
+    __WATOR_TIMED(p->stat_wait_ms, __wator_process_sync_wait(p, 2 * s));
+    __WATOR_TIMED(p->stat_work_ms, __wator_process_choose(p, s));
+    __wator_process_sync_publish(p, 2 * s + 1);
 
-    /*
-      TODO(refactor): src/dst are &w->world[s & 1] / &w->world[(s + 1) & 1]
-      (WatorWorld*), and the sub-step becomes the two passes: pass 1,
-      publish the pass-1 progress, wait the neighbours' pass 1, pass 2,
-      publish the sub-step (see report, "Synchronisation"). Clear the claims
-      and the claims tree before pass 1 (quadtree_clear; QuadTree is not
-      implemented yet).
-    */
-    Cell* src = w->buf[s & 1];
-    Cell* dst = w->buf[(s + 1) & 1];
+    __WATOR_TIMED(p->stat_wait_ms, __wator_process_sync_wait(p, 2 * s + 1));
+    __WATOR_TIMED(p->stat_work_ms, __wator_process_solve(p, s));
+    __wator_process_sync_publish(p, 2 * s + 2);
 
-    if ((s & 1) == 0)
-      __wator_process_rabbit_substep(p, s >> 1, src, dst);
-    else
-      __wator_process_fox_substep(p, s >> 1, src, dst);
-
-    __wator_process_sync_publish(p, s + 1);
-
-    // TODO: every s_rebalance_every generations -> barrier + __wator_process_rebalance
+#ifdef WATOR_STATS
+    if (p->stat_first_gen < 0 && __wator_process_count_animals(p) > 0)
+      p->stat_first_gen = s >> 1;
+#endif
   }
 
   return NULL;
 }
 
-/*
-  (Re)assigns contiguous row strips.
+// Adds q to p's neighbour list unless it is p or already listed.
+static void __wator_process_link(WatorProcess* p, WatorProcess* q) {
+  if (q == p)
+    return;
 
-  TODO(tiles): with the tile layout a row strip is not contiguous in
-  memory: it crosses every tile of a tile row. Assign each worker a run of
-  tile slots [slot_begin, slot_end) instead, cut from the prefix sum of
-  animals per tile (the parent tree's leaves) into s_threads runs of about
-  equal load (see balance.c). A zone of whole tiles owns its tiles' grid
-  bytes, claim bytes and trees, so no two workers share them, except for
-  claims across a tile edge into another worker's tile (atomic). Recompute
-  each zone's neighbour list here: the workers owning a tile adjacent to
-  one of its tiles (see sync.c).
-*/
-void __wator_process_assign_zones(Process* procs, const i32 s_rows, const i32 s_threads) {
+  for (i32 i = 0; i < p->s_neighbours; i++)
+    if (p->neighbours[i] == q)
+      return;
+
+  p->neighbours[p->s_neighbours++] = q;
+}
+
+/* ====================# PUBLIC #==================== */
+
+void __wator_process_assign_zones(WatorProcess* procs, Wator* wator, const i32 s_threads) {
+  const i32 s_tiles = wator->tiling.s_tiles;
+
   for (i32 i = 0; i < s_threads; i++) {
-    procs[i].row_begin = (i32) ((i64) s_rows * i / s_threads);
-    procs[i].row_end   = (i32) ((i64) s_rows * (i + 1) / s_threads);
+    procs[i].tile_begin = (i32)((i64)s_tiles * i / s_threads);
+    procs[i].tile_end   = (i32)((i64)s_tiles * (i + 1) / s_threads);
+
+    for (i32 slot = procs[i].tile_begin; slot < procs[i].tile_end; slot++)
+      wator->tiling.tiles[slot].owner = i;
   }
 }
 
-/*
-  Sets up s_threads workers over w: links neighbours, allocates
-  animals_per_row and fills it from the loaded grid.
-
-  TODO(refactor): procs[i].world -> procs[i].wator; drop animals_per_row
-  (alloc, free and the initial count below): the occupancy tree replaces
-  it and is built once from world[0].grid after load (or in alloc/load).
-  QuadTree (lib/quadtree) is not implemented yet.
-  The cell read must use __wator_world_grid_get, not __wator_cell_at / buf[0].
-*/
-bool __wator_process_init_all(Process* procs, World* w, const i32 s_threads) {
+bool __wator_process_init_all(WatorProcess* procs, Wator* wator, const i32 s_threads) {
   for (i32 i = 0; i < s_threads; i++) {
     procs[i].id    = i;
-    procs[i].world = w;
-    procs[i].up    = i > 0 ? &procs[i - 1] : NULL;
-    procs[i].down  = i < s_threads - 1 ? &procs[i + 1] : NULL;
+    procs[i].wator = wator;
 
-    procs[i].animals_per_row = (u8*)calloc(w->s_rows ? w->s_rows : 1, sizeof(u8));
-    if (procs[i].animals_per_row == NULL) {
-      for (i32 i = 0; i < s_threads; i++)
-        free(procs[i].animals_per_row);
-
+    // At most every other worker is a neighbour.
+    procs[i].neighbours = (WatorProcess**)calloc(s_threads, sizeof(WatorProcess*));
+    if (procs[i].neighbours == NULL) {
+      __wator_process_destroy_all(procs, s_threads);
       return false;
     }
 
     atomic_init(&procs[i].progress, 0);
+#ifdef WATOR_STATS
+    procs[i].stat_first_gen = -1;
+#endif
   }
-  __wator_process_assign_zones(procs, w->s_rows, s_threads);
+  __wator_process_assign_zones(procs, wator, s_threads);
 
-  // Initial animals-per-row of each zone, from the loaded grid.
+  // Neighbours: the owners of the N, E, S, W tiles of every zone tile.
   for (i32 i = 0; i < s_threads; i++)
-    for (i32 row = procs[i].row_begin; row < procs[i].row_end; row++) {
-      i32 n_animals = 0;
-
-      for (i32 col = 0; col < w->s_cols; col++) {
-        u8 t = __wator_cell_at(w->buf[0], w->s_cols, row, col)->type;
-
-        if (t == WATOR_RABBIT || t == WATOR_FOX)
-          n_animals++;
+    for (i32 slot = procs[i].tile_begin; slot < procs[i].tile_end; slot++)
+      for (i32 dir = 0; dir < 4; dir++) {
+        const i32 nb = wator->tiling.tiles[slot].neighbour[dir];
+        if (nb >= 0)
+          __wator_process_link(&procs[i], &procs[wator->tiling.tiles[nb].owner]);
       }
-
-      procs[i].animals_per_row[row] = n_animals > 255 ? 255 : (u8)n_animals;
-    }
 
   return true;
 }
 
-// TODO(refactor): nothing left to free per worker once animals_per_row is
-// gone; keep the hook if the quad trees end up per worker.
-void __wator_process_destroy_all(Process* procs, const i32 s_threads) {
-  for (i32 i = 0; i < s_threads; i++)
-    free(procs[i].animals_per_row);
+void __wator_process_destroy_all(WatorProcess* procs, const i32 s_threads) {
+  for (i32 i = 0; i < s_threads; i++) {
+    free(procs[i].neighbours);
+    procs[i].neighbours = NULL;
+  }
 }
 
-// Runs the whole simulation: sequentially on the calling thread when
-// s_threads <= 1, otherwise on s_threads pthreads.
-bool __wator_process_run(World* w, const i32 s_threads) {
-  Process* procs = (Process*)calloc(s_threads, sizeof(Process));
+bool __wator_process_run(Wator* wator, const i32 s_threads) {
+  WatorProcess* procs = (WatorProcess*)calloc(s_threads, sizeof(WatorProcess));
   if (procs == NULL)
     return false;
 
-  if (!__wator_process_init_all(procs, w, s_threads)) {
+  if (!__wator_process_init_all(procs, wator, s_threads)) {
     free(procs);
     return false;
   }
 
   bool ok = true;
-  i32 n_created = 0;
   if (s_threads == 1) {
     // No neighbours: run the whole simulation on the calling thread.
     __wator_process_worker_main(&procs[0]);
-
-  } else {
+  }
+#ifndef WATOR_SEQUENTIAL  // the sequential build never creates a thread
+  else {
+    i32 n_created = 0;
     for (i32 i = 0; i < s_threads; i++) {
       i32 err = pthread_create(
         &procs[i].thread, NULL,
@@ -151,16 +146,29 @@ bool __wator_process_run(World* w, const i32 s_threads) {
       n_created = i + 1;
     }
 
-    /*
-      If a create failed, the workers that did start are left running: they
-      are in sync with each other and will finish the simulation on their
-      own. We report the failure without waiting for them (their results
-      are not trusted), so we join nothing on the failure path.
-    */
-    if (ok)
-      for (i32 i = 0; i < n_created; i++)
-        pthread_join(procs[i].thread, NULL);
+    // If a create failed, mark the missing workers as finished so the
+    // started ones never wait on them, then join before freeing procs.
+    // The result is garbage on this path; we only report the failure.
+    for (i32 i = n_created; i < s_threads; i++)
+      __wator_process_sync_publish(&procs[i], 4 * wator->params.s_gen);
+
+    for (i32 i = 0; i < n_created; i++)
+      pthread_join(procs[i].thread, NULL);
   }
+#endif
+
+#ifdef WATOR_STATS
+  for (i32 i = 0; i < s_threads; i++) {
+    const WatorProcess* p = &procs[i];
+    f64 total = p->stat_work_ms + p->stat_wait_ms;
+    fprintf(stderr,
+            "stats: worker %2d tiles [%4d, %4d) neighbours %2d work %10.3f ms"
+            " wait %10.3f ms (%5.1f%%) first animals at gen %d\n",
+            p->id, p->tile_begin, p->tile_end, p->s_neighbours,
+            p->stat_work_ms, p->stat_wait_ms,
+            total > 0 ? 100 * p->stat_wait_ms / total : 0.0, p->stat_first_gen);
+  }
+#endif
 
   __wator_process_destroy_all(procs, s_threads);
   free(procs);
