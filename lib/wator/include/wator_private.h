@@ -49,8 +49,15 @@ struct wator_params {
     s_gen_proc_rabbits,  // generations until a rabbit can procreate
     s_gen_proc_foxes,    // generations until a fox can procreate
     s_gen_food_foxes,    // generations before a fox starves
-    s_gen;               // generations to simulate
+    s_gen,               // generations to simulate
+    s_rebalance_every;   // generations between zone cuts; 0 = static zones
 };
+
+// Default s_rebalance_every (make REBALANCE=N; 0 keeps the zones static).
+// 10 measured best of 1, 5, 10, 100 and 1000 (see the report).
+#ifndef WATOR_REBALANCE_EVERY
+#define WATOR_REBALANCE_EVERY 10
+#endif
 
 #define WATOR_TILE_T_MIN  2   // smallest tile: 4x4 cells, one leaf
 #define WATOR_TILE_T_MAX  7   // largest tile: 128x128 cells, ~155 KB
@@ -214,9 +221,9 @@ struct wator_tiling {
   i32*       slot_of;  // s_tiles entries: [trow * s_tile_cols + tcol] -> slot
   u8*        blocks;   // the tile blocks, s_tiles * __wator_tile_stride(t)
 
-  // Count tree over the tile grid (depth m), leaf = animals in the tile.
-  // Its leaf order is the slot order; reserved for a dynamic balancer
-  // (see TODO.md), not filled while the zones are static.
+  // Quad tree over the tile grid (depth m): its leaf order is the slot
+  // order. Only its shape is used (to order the slots); the balancer sums
+  // the tiles' occupancy roots in slot order directly, so it stays 0.
   QuadTree parent;
 };
 
@@ -260,6 +267,14 @@ struct wator_process {
   // only ones whose cells this worker reads or whose claims it writes.
   struct wator_process** neighbours;
   i32 s_neighbours;
+
+  // Every worker (the array this one is in), for the rebalance.
+  struct wator_process* procs;
+  i32 s_threads;
+
+  // procs[0] only: passes completed when the current zones were cut. The
+  // other workers wait for it at a rebalance (see balance.c).
+  _Atomic i32 zones_at;
 
 #ifdef WATOR_STATS  // make STATS=1: per-worker timings, printed after the run
   f64 stat_work_ms,    // computing passes
@@ -375,10 +390,8 @@ bool __wator_process_run             (Wator* wator, const i32 s_threads);
 // Sets up s_threads workers over wator: zones, owners, neighbour lists.
 bool __wator_process_init_all        (WatorProcess* procs, Wator* wator, const i32 s_threads);
 void __wator_process_destroy_all     (WatorProcess* procs, const i32 s_threads);
-// Cuts the slots into s_threads runs of equal length and sets every
-// tile's owner. Zones are static; the report's load-balancing section
-// explains why.
-void __wator_process_assign_zones    (WatorProcess* procs, Wator* wator, const i32 s_threads);
+// Rebuilds every worker's neighbour list from the tiles' owners.
+void __wator_process_link_all        (WatorProcess* procs, Wator* wator, const i32 s_threads);
 
 /* ====================# RULES #==================== */
 
@@ -406,5 +419,17 @@ void __wator_process_sync_publish    (WatorProcess* p, const i32 passes);
 
 // Total animals in p's zone: the roots of its tiles' occupancy trees.
 i64  __wator_process_count_animals   (const WatorProcess* p);
+/*
+  Cuts the slots into s_threads runs and sets every tile's owner: of equal
+  length when static (params.s_rebalance_every == 0), otherwise of about
+  equal weight, a tile weighing its animals + 1. Every run keeps a tile.
+*/
+void __wator_process_assign_zones    (WatorProcess* procs, Wator* wator, const i32 s_threads);
+/*
+  Called by every worker after `passes` passes: once all of them are
+  there, worker 0 recuts the zones by weight and relinks the neighbours,
+  then every worker goes on with its new zone.
+*/
+void __wator_process_rebalance       (WatorProcess* p, const i32 passes);
 
 #endif // !__WATOR_PRIVATE_H__

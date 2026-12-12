@@ -24,8 +24,9 @@
     (Morton) order, indexed by quad trees, so the work follows the animals
     rather than the area. Each sub-step has two passes: every animal
     _chooses_ its move and claims its destination, then every claimed cell
-    _solves_ its conflict. Workers own compact runs of tiles and wait only
-    for the owners of adjacent tiles, with no global barrier. We report
+    _solves_ its conflict. Workers own compact runs of tiles, recut by load
+    every 10 generations, and otherwise wait only for the owners of
+    adjacent tiles. We report
     times and speedups for 1--16 workers against a sequential build of the
     same code.
   ],
@@ -133,9 +134,9 @@ the same output (@versions).
 
 == Division of work and synchronisation
 
-$T$ workers own equal runs of slots (`__wator_process_assign_zones`:
-worker $i$ gets slots $[k i\/T, k(i+1)\/T)$ of the $k$ tiles); a run in
-Morton order is a compact 2-D region with a short boundary. A worker's
+$T$ workers own runs of slots of about equal load
+(`__wator_process_assign_zones`, see Load balancing); a run in Morton
+order is a compact 2-D region with a short boundary. A worker's
 *neighbours* are the owners of the tiles N, E, S and W of its own -- only
 they share cells within distance 1 with it. Each worker publishes the
 number of passes it has completed (`__wator_process_sync_publish`, release
@@ -150,8 +151,8 @@ $s$), waits until every neighbour has completed $n$ passes
 - a neighbour cannot start sub-step $s + 1$ (overwriting the old world)
   before this worker finishes solve $s$, by the same rule.
 
-There is no global barrier: neighbours differ by at most one pass and
-distant zones drift further apart (@workers). `wator_run` caps $T$ at the
+Between recuts there is no global barrier: neighbours differ by at most
+one pass and distant zones drift further apart (@workers). `wator_run` caps $T$ at the
 tile count, so every zone has a tile.
 
 #figure(
@@ -169,33 +170,59 @@ runs that same worker on the calling thread.
 
 == Load balancing
 
-The zones are static. On the assignment inputs we measured with
-`make STATS=1` (per-worker time computing and waiting, first generation
-with animals) why that is acceptable:
+A tile's load is its animal count plus one (the grid copy and the tree
+walk), read from the root of its occupancy tree. The zones are cut by
+walking the slots with a running sum and ending run $i$ where the sum
+passes $(i + 1)\/T$ of the total, keeping at least one tile per run. The
+cut is made at the start and again every $N$ generations
+(`__wator_process_rebalance`): worker 0 waits until every worker has
+finished the generation, recuts and rebuilds the neighbour lists, and
+releases the others. A recut moves no data -- a zone is only a slot
+range and a tile's `owner` -- so it costs one pass over the $k$ tiles
+plus one global wait.
 
-- *Empty regions are cheap*: the occupancy tree skips empty blocks, and
-  an empty tile costs one copy of its 2-bit grid, so a worker with few
-  animals finishes early instead of scanning cells. The unbalanced inputs start
-  with every animal in rows 0--19, but the animals reach every one of 16
-  zones by generation 372 of 10 000 (under 4% of the run).
-- *The remaining waiting is not caused by density.* At 16 workers each
-  one waits 21--51% of its time on unbal01 and 22--54% on the balanced
-  input: the sub-steps
-  are short (tens of µs), each costs two synchronisation points, and our
-  machine has 8 cores for 16 threads.
+#figure(
+  table(
+    columns: 6,
+    align: (left,) + (right,) * 5,
+    [recut every $N$ gen.], [1], [5], [10], [100], [1000],
+    [mean speedup], [0.93], [1.00], [1.02], [1.03], [0.97],
+    [worst / best], [0.62 / 1.02], [0.86 / 1.10], [0.95 / 1.18], [0.92 / 1.24], [0.90 / 1.02],
+  ),
+  caption: [Speedup of recutting over static equal runs: 100x100,
+    unbal01, unbal02 and 200x200 at 4, 8 and 16 workers (geometric mean
+    of the 12 runs, best of 3 each).],
+) <rebalance>
 
-A dynamic scheme would be cheap with tiles -- a zone is only a slot range,
-so rebalancing rewrites the owners and the neighbour lists and moves no
-data -- but it would gain at most a few percent on these inputs.
+@rebalance shows the trade-off. Recutting every generation pays a global
+wait 10 000 times and loses up to 38%; recutting rarely is worse than
+not recutting, because the first cut packs the zones around the
+starting animals, which spread within a few hundred generations (with
+static zones, every one of 16 zones has animals by generation 372 of
+10 000). $N = 10$ has the mildest worst case and was ahead in an earlier
+session too; in a direct comparison, alternating the two builds over 5
+runs each, it was 1--6% faster than static zones in 11 of the 12 cases
+(200x200 at 16 workers varied between 0.89 and 1.03#sym.times across
+sessions). It is the default (`make REBALANCE=N` changes it, 0 keeps
+the zones static).
+
+The gain is small because the imbalance is not where the time goes:
+with static zones, at 16 workers each worker waits 21--51% of its time
+on unbal01 and 22--54% on the balanced input. The sub-steps are short
+(tens of µs), each costs two synchronisation points, and our machine has
+8 cores for 16 threads; recutting cannot remove that.
 
 == Correctness
 
 The test program (`make test`, also under ThreadSanitizer with
 `make tsan`) checks the course example, the quad tree, the tile layout and
-zones, and compares every generation (types, ages and occupancy counts)
+zones (equal and weighted cuts), and compares every generation (types,
+ages and occupancy counts)
 against an independent row-major "push" reference on 1500 random worlds:
 tall, wide, padded edge tiles, random ages and worker counts. A fuzz run
-compared 300 random inputs against the row-strip version, byte for byte.
+compared 300 random inputs against the row-strip version, byte for byte,
+and the test program checks that every worker count, with and without
+recuts, prints the same world.
 `tools/bench.sh` diffs every run against the reference outputs.
 
 = Results
@@ -364,8 +391,8 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     [200x200], [1], [16774], [15072], [1.11],
     [200x200], [16], [1958], [2049], [0.96],
   ),
-  caption: [The row-strip kernel (v2) against the tiled kernel, same
-    machine, best of 3 runs.],
+  caption: [The row-strip kernel (v2) against the tiled kernel with
+    static zones, same machine, best of 3 runs.],
 ) <versions>
 
 *Discussion.* The sequential build and one worker take about the same
@@ -406,7 +433,8 @@ row strips; profiling showed 16% of the time in a bit-by-bit Morton
 encoding inside every tree update, replaced by the usual mask-and-shift
 spread.
 
-*Future work.* Moving zone boundaries at run time (cheap here: no data
-moves), tuning the tile size, and the block-wide layouts the tiles allow
+*Future work.* Weighing tiles by their measured pass time instead of
+their animals, recutting only when the imbalance is large, tuning the
+tile size, and the block-wide layouts the tiles allow
 -- one `u32` of grid and one `u64` of claims per $4 times 4$ block, so a
 block's claims are one atomic operation instead of eight.

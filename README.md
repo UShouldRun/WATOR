@@ -58,6 +58,7 @@ make          # build libwator.a, libquadtree.a, ecosystem, ecosystem-seq and th
 make test     # run the test program
 make tsan     # rebuild with -fsanitize=thread and run the tests
 make clean && make STATS=1   # print per-worker work / wait times to stderr
+make clean && make REBALANCE=N   # recut the zones by load every N generations
 ```
 
 Open items and decisions are tracked in `TODO.md`.
@@ -105,9 +106,10 @@ skip empty blocks.
 - **Communication**: a worker reads its neighbours' boundary cells and
   writes claim bits into their tiles; its neighbours are the owners of
   the tiles N, E, S, W of its own
-- **Load Balancing**: zones are static runs of equal length; empty
-  blocks are skipped by the quad trees (measurements and reasoning in
-  the report)
+- **Load Balancing**: the zones are cut by load (animals + 1 per tile)
+  at the start and recut every 10 generations (`make REBALANCE=N`; 0 =
+  static): worker 0 waits for all, recuts, relinks the neighbours and
+  releases them. No data moves; measurements in the report
 
 The implementation follows a two-phase generation:
 1. **Rabbit sub-step**: All rabbits move and reproduce
@@ -123,8 +125,8 @@ Each sub-step runs in two passes, with a publish after each:
 2. **Solve**: after the neighbours' choose, every claimed cell takes the
    oldest claimant (after the move), ties to the least hungry fox
 
-There is no global barrier: a worker only waits for its neighbours to
-finish the pass before (see `sync.c`).
+Between recuts there is no global barrier: a worker only waits for its
+neighbours to finish the pass before (see `sync.c`).
 
 ## Test Files
 

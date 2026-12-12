@@ -129,6 +129,7 @@ bool wator_load(Wator* wator, FILE* in) {
              &p->s_gen_proc_rabbits, &p->s_gen_proc_foxes, &p->s_gen_food_foxes,
              &p->s_gen, &s_rows, &s_cols, &s_objects) != 7)
     return false;
+  p->s_rebalance_every = WATOR_REBALANCE_EVERY;
 
   if (s_rows <= 0 || s_cols <= 0 || s_objects < 0 || p->s_gen < 0)
     return false;

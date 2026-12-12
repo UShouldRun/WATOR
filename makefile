@@ -12,6 +12,8 @@
 #   make tsan        rebuild with -fsanitize=thread and run the tests
 #   make STATS=1     also print per-worker work / wait times to stderr
 #                    (run `make clean` first when switching STATS on or off)
+#   make REBALANCE=N recut the zones by animals every N generations
+#                    (default 10, 0 = static zones; `make clean` first too)
 #   make clean       remove build dirs and binaries
 
 # Compiler and flags
@@ -21,6 +23,9 @@ override CFLAGS  += -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Il
 override LDFLAGS += -pthread
 ifdef STATS
 override CFLAGS  += -DWATOR_STATS
+endif
+ifdef REBALANCE
+override CFLAGS  += -DWATOR_REBALANCE_EVERY=$(REBALANCE)
 endif
 
 # Directory structure

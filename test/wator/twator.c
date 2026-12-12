@@ -269,7 +269,19 @@ static void test_zones(void) {
   assert(w);
   assert(__wator_alloc(w, 37, 53));
 
+  // Animals in the top-left corner only: the weighted cut must still give
+  // every worker a tile.
+  srand(99);
+  for (i32 i = 0; i < 60; i++) {
+    u32 l;
+    WatorTile* tile = __test_at(w, rand() % 8, rand() % 8, &l);
+    __wator_world_grid_set(tile->world[0].grid, l, WATOR_RABBIT);
+  }
+  __wator_count_tiles(w);
+
+  for (i32 cut = 0; cut < 2; cut++)
   for (i32 T = 1; T <= 16 && T <= w->tiling.s_tiles; T++) {
+    w->params.s_rebalance_every = cut;  // 0: equal runs, 1: weighted
     WatorProcess procs[16] = { 0 };
     assert(__wator_process_init_all(procs, w, T));
 
@@ -444,7 +456,7 @@ static void test_simulation_matches_reference(void) {
 
 // Threads end to end: the same random world on 1 and on up to 16 workers.
 static void test_simulation_threads_agree(void) {
-  printf("simulation: every worker count prints the same world\n");
+  printf("simulation: every worker count and rebalance prints the same world\n");
 
   srand(777);
   for (i32 iter = 0; iter < 40; iter++) {
@@ -468,10 +480,14 @@ static void test_simulation_threads_agree(void) {
     fprintf(f, "%d %d %d 30 %d %d %d\n%s", 1 + rand() % 4, 1 + rand() % 6, 1 + rand() % 6, R, C, n, body);
     fclose(f);
 
+    // Static zones, then recut every generation and every 7.
     char* want = NULL;
-    for (i32 T = 1; T <= 16; T *= 2) {
+    for (i32 run = 0; run < 15; run++) {
+      const i32 T = 1 << (run % 5), every = (i32[]){ 0, 1, 7 }[run / 5];
       Wator* w = wator_create();
-      assert(w && __test_load_str(w, in) && wator_run(w, T));
+      assert(w && __test_load_str(w, in));
+      w->params.s_rebalance_every = every;
+      assert(wator_run(w, T));
       char* out = __test_print_to_str(w);
       if (want == NULL)
         want = out;

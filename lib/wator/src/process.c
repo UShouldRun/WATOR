@@ -30,7 +30,9 @@ static f64 __wator_process_now_ms(void) {
 */
 static void* __wator_process_worker_main(void* arg) {
   WatorProcess* p = arg;
-  const i32 s_total = 2 * p->wator->params.s_gen;
+  const i32
+    s_total = 2 * p->wator->params.s_gen,
+    every   = p->wator->params.s_rebalance_every;
 
   for (i32 s = 0; s < s_total; s++) {
     __WATOR_TIMED(p->stat_wait_ms, __wator_process_sync_wait(p, 2 * s));
@@ -40,6 +42,12 @@ static void* __wator_process_worker_main(void* arg) {
     __WATOR_TIMED(p->stat_wait_ms, __wator_process_sync_wait(p, 2 * s + 1));
     __WATOR_TIMED(p->stat_work_ms, __wator_process_solve(p, s));
     __wator_process_sync_publish(p, 2 * s + 2);
+
+    // Every `every` generations (after the fox sub-step), but not after
+    // the last one.
+    const i32 gen = s >> 1;
+    if (every > 0 && p->s_threads > 1 && (s & 1) && (gen + 1) % every == 0 && s + 1 < s_total)
+      __WATOR_TIMED(p->stat_wait_ms, __wator_process_rebalance(p, 2 * s + 2));
 
 #ifdef WATOR_STATS
     if (p->stat_first_gen < 0 && __wator_process_count_animals(p) > 0)
@@ -64,36 +72,9 @@ static void __wator_process_link(WatorProcess* p, WatorProcess* q) {
 
 /* ====================# PUBLIC #==================== */
 
-void __wator_process_assign_zones(WatorProcess* procs, Wator* wator, const i32 s_threads) {
-  const i32 s_tiles = wator->tiling.s_tiles;
-
-  for (i32 i = 0; i < s_threads; i++) {
-    procs[i].tile_begin = (i32)((i64)s_tiles * i / s_threads);
-    procs[i].tile_end   = (i32)((i64)s_tiles * (i + 1) / s_threads);
-
-    for (i32 slot = procs[i].tile_begin; slot < procs[i].tile_end; slot++)
-      wator->tiling.tiles[slot].owner = i;
-  }
-}
-
-bool __wator_process_init_all(WatorProcess* procs, Wator* wator, const i32 s_threads) {
-  for (i32 i = 0; i < s_threads; i++) {
-    procs[i].id    = i;
-    procs[i].wator = wator;
-
-    // At most every other worker is a neighbour.
-    procs[i].neighbours = (WatorProcess**)calloc(s_threads, sizeof(WatorProcess*));
-    if (procs[i].neighbours == NULL) {
-      __wator_process_destroy_all(procs, s_threads);
-      return false;
-    }
-
-    atomic_init(&procs[i].progress, 0);
-#ifdef WATOR_STATS
-    procs[i].stat_first_gen = -1;
-#endif
-  }
-  __wator_process_assign_zones(procs, wator, s_threads);
+void __wator_process_link_all(WatorProcess* procs, Wator* wator, const i32 s_threads) {
+  for (i32 i = 0; i < s_threads; i++)
+    procs[i].s_neighbours = 0;
 
   // Neighbours: the owners of the N, E, S, W tiles of every zone tile.
   for (i32 i = 0; i < s_threads; i++)
@@ -103,6 +84,30 @@ bool __wator_process_init_all(WatorProcess* procs, Wator* wator, const i32 s_thr
         if (nb >= 0)
           __wator_process_link(&procs[i], &procs[wator->tiling.tiles[nb].owner]);
       }
+}
+
+bool __wator_process_init_all(WatorProcess* procs, Wator* wator, const i32 s_threads) {
+  for (i32 i = 0; i < s_threads; i++) {
+    procs[i].id        = i;
+    procs[i].wator     = wator;
+    procs[i].procs     = procs;
+    procs[i].s_threads = s_threads;
+
+    // At most every other worker is a neighbour.
+    procs[i].neighbours = (WatorProcess**)calloc(s_threads, sizeof(WatorProcess*));
+    if (procs[i].neighbours == NULL) {
+      __wator_process_destroy_all(procs, s_threads);
+      return false;
+    }
+
+    atomic_init(&procs[i].progress, 0);
+    atomic_init(&procs[i].zones_at, 0);
+#ifdef WATOR_STATS
+    procs[i].stat_first_gen = -1;
+#endif
+  }
+  __wator_process_assign_zones(procs, wator, s_threads);
+  __wator_process_link_all(procs, wator, s_threads);
 
   return true;
 }
