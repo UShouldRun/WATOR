@@ -254,126 +254,124 @@ recuts, prints the same world.
 #let fmt-ms(x) = if x == none { [--] } else if x < 100 { fixed(x, 1) } else { fixed(x, 0) }
 #let fmt-x(x) = fixed(x, 2)
 
-// Speedup against the sequential build, one line per input, plus the
-// ideal line. Workers are evenly spaced (1, 2, 4, 8, 16). Colours: the
-// first four categorical slots of the dataviz reference palette, in fixed
-// order (validated: CVD and normal-vision separation pass; contrast is
-// below 3:1, so every line carries a direct label and Table 2 holds the
-// numbers).
-#let speedup-chart(series, ws: threads, ymax: 16, ticks: (0, 4, 8, 12, 16), W: 250pt, H: 140pt, R: 96pt, legend: true, title: none) = {
-  let L = 24pt           // left margin (y ticks)
-  let T = 14pt           // top margin (y title)
-  let B = 26pt           // bottom margin (x ticks + title)
+// Speedup over the sequential build, one panel per machine, every input.
+// Colour = the world (categorical slots 1-7 of the dataviz reference
+// palette, fixed order); dashed = the same world with every animal in its
+// top rows. Workers evenly spaced (doubling); a run not measured (none) is
+// skipped, so a panel grows as results arrive. The ideal is dotted.
+#let speedup-panel(series, ws, title, W: 196pt, H: 160pt, ymax: 16) = {
+  let L = 22pt
+  let T = 14pt
+  let B = 24pt
   let ink = luma(25)
   let ink2 = luma(105)
   let grid-ink = luma(225)
   let n = ws.len()
   let xs = range(n).map(i => L + i * W / (n - 1))
-  let ypos(v) = T + H - v / ymax * H
-
-  // End labels, pushed apart top-down so close lines stay readable.
-  let ends = series.map(s => (s.at(0), s.at(1), s.at(2).last()))
-  ends = ends.sorted(key: e => -e.at(2))
-  let label-ys = ()
-  for e in ends {
-    let y = ypos(e.at(2))
-    if label-ys.len() > 0 { y = calc.max(y, label-ys.last() + 10pt) }
-    label-ys.push(y)
-  }
-
-  block(width: L + W + R, height: T + H + B, {
-    // Grid and y ticks.
-    for v in ticks {
+  let ypos(v) = T + H - calc.min(v, ymax) / ymax * H
+  block(width: L + W + 6pt, height: T + H + B, {
+    for v in (0, 4, 8, 12, 16) {
       place(top + left, line(start: (L, ypos(v)), end: (L + W, ypos(v)), stroke: 0.4pt + grid-ink))
       place(top + left, dy: ypos(v) - 4pt, box(width: L - 5pt, align(right, text(7.5pt, fill: ink2, str(v)))))
     }
     place(top + left, dx: 0pt, dy: 0pt, text(7.5pt, fill: ink2)[speedup (×)])
-    if title != none { place(top + left, dx: L + 40pt, dy: -1pt, text(8pt, weight: "bold", fill: ink, title)) }
-    if legend {
-    // Legend: the end labels of close lines sit near each other.
-    place(top + left, dx: L + 40pt, dy: -1pt, stack(dir: ltr, spacing: 10pt,
-      ..series.map(((name, colour, vals)) => [
-        #box(baseline: -2.6pt, line(length: 10pt, stroke: 1.5pt + colour))#h(3pt)#text(7.5pt, fill: ink, name)
-      ]),
-      [#box(baseline: -2.6pt, line(length: 10pt, stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt))))#h(3pt)#text(7.5pt, fill: ink, [ideal])],
-    ))
-    }
-    // x ticks.
+    place(top + left, dx: L + 44pt, dy: -1pt, text(8pt, weight: "bold", fill: ink, title))
     for (i, t) in ws.enumerate() {
       place(top + left, dx: xs.at(i) - 10pt, dy: T + H + 4pt, box(width: 20pt, align(center, text(7.5pt, fill: ink2, t))))
     }
-    place(top + left, dx: L, dy: T + H + 15pt, box(width: W, align(center, text(7.5pt, fill: ink2)[workers])))
-
-    // Ideal speedup: reference line, dashed, secondary ink.
+    place(top + left, dx: L, dy: T + H + 14pt, box(width: W, align(center, text(7.5pt, fill: ink2)[workers])))
+    // Ideal, while it stays on the chart.
     for i in range(n - 1) {
       if int(ws.at(i + 1)) > ymax { continue }
-      place(top + left, line(
-        start: (xs.at(i), ypos(int(ws.at(i)))),
-        end: (xs.at(i + 1), ypos(int(ws.at(i + 1)))),
-        stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt)),
-      ))
+      place(top + left, line(start: (xs.at(i), ypos(int(ws.at(i)))), end: (xs.at(i + 1), ypos(int(ws.at(i + 1)))),
+        stroke: (paint: ink2, thickness: 0.7pt, dash: "dotted")))
     }
-    let top-i = ws.map(int).filter(t => t <= ymax).len() - 1
-    place(top + left, dx: xs.at(top-i) - 30pt, dy: ypos(int(ws.at(top-i))) - 2pt, text(7.5pt, fill: ink2)[ideal])
-
-    // Series lines, then markers with a surface ring.
-    for (name, colour, vals) in series {
+    for (name, colour, dashed, vals) in series {
+      let st = if dashed { (paint: colour, thickness: 1.2pt, dash: (3pt, 1.6pt)) } else { 1.2pt + colour }
       for i in range(n - 1) {
-        place(top + left, line(start: (xs.at(i), ypos(vals.at(i))), end: (xs.at(i + 1), ypos(vals.at(i + 1))), stroke: 1.3pt + colour))
+        if vals.at(i) == none or vals.at(i + 1) == none { continue }
+        place(top + left, line(start: (xs.at(i), ypos(vals.at(i))), end: (xs.at(i + 1), ypos(vals.at(i + 1))), stroke: st))
       }
     }
-    for (name, colour, vals) in series {
+    for (name, colour, dashed, vals) in series {
       for i in range(n) {
-        place(top + left, dx: xs.at(i) - 2.6pt, dy: ypos(vals.at(i)) - 2.6pt, circle(radius: 2.6pt, fill: colour, stroke: 0.8pt + white))
+        if vals.at(i) == none { continue }
+        let r = 2.2pt
+        place(top + left, dx: xs.at(i) - r, dy: ypos(vals.at(i)) - r,
+          if dashed { circle(radius: r, fill: white, stroke: 1pt + colour) } else { circle(radius: r, fill: colour, stroke: 0.6pt + white) })
       }
-    }
-
-    // Direct labels with leader lines, in text ink.
-    for (k, e) in ends.enumerate() {
-      let (name, colour, v) = e
-      let x0 = xs.last() + 5pt
-      let ly = label-ys.at(k)
-      place(top + left, line(start: (x0, ypos(v)), end: (x0 + 9pt, ly), stroke: 0.5pt + colour))
-      place(top + left, dx: x0 + 11pt, dy: ly - 4pt, text(7.5pt, fill: ink)[#name #h(2pt) #text(fill: ink2)[#fixed(v, 1)#sym.times]])
     }
   })
 }
 
-#let chart-cases = (
-  ("20x20",           "20x20",   rgb("#257de0")),
-  ("100x100",         "100x100", rgb("#f47230")),
-  ("200x200",         "200x200", rgb("#f2a600")),
+// The inputs drawn, in legend order: (case, label, colour, dashed).
+// unbal01/02 track 100x100, the wide and tall worlds track 4000² (tables).
+#let chart-inputs = (
+  ("20x20",           "20x20",     rgb("#257de0"), false),
+  ("100x100",         "100x100",   rgb("#f47230"), false),
+  ("200x200",         "200x200",   rgb("#00b894"), false),
+  ("1000x1000",       "1000²",     rgb("#f2a600"), false),
+  ("1000x1000_top20", "1000², top 20%", rgb("#f2a600"), true),
+  ("2000x2000",       "2000²",     rgb("#ee7fac"), false),
+  ("4000x4000",       "4000²",     rgb("#008a17"), false),
+  ("4000x4000_top10", "4000², top 10%", rgb("#008a17"), true),
+  ("10000x10000",     "10000²",    rgb("#6a4ce2"), false),
 )
-#let course-series = chart-cases.map(((c, label, colour)) => {
-  let s = ms(seq-rows, c, "1")
-  let vals = threads.map(t => ms(par-rows, c, t))
-  if s == none or vals.any(v => v == none) { none } else { (label, colour, vals.map(v => s / v)) }
-}).filter(x => x != none)
-#let world-series = (
-  // Generated worlds (docs/lab/laptop-extra): sequential ms, then 1--16 workers.
-  ("4000²",         rgb("#257de0"), 35301, (36889, 19103, 10242, 5912, 4671)),
-  ("top 10%",       rgb("#f47230"), 3025,  (3170, 1669, 910, 522, 432)),
-  ("10000²",        rgb("#f2a600"), 27775, (29812, 17172, 8968, 5364, 4607)),
-).map(((name, colour, sq, xs)) => (name, colour, xs.map(x => sq / x)))
+#let chart-legend = {
+  let item(label, colour, dashed) = box[
+    #box(baseline: -2.6pt, line(length: 12pt, stroke: if dashed { (paint: colour, thickness: 1.2pt, dash: (3pt, 1.6pt)) } else { 1.4pt + colour }))#h(3pt)#text(7.5pt, fill: luma(25), label)
+  ]
+  align(center, stack(dir: ltr, spacing: 9pt,
+    ..chart-inputs.map(((c, label, colour, dashed)) => item(label, colour, dashed)),
+    box[#box(baseline: -2.6pt, line(length: 12pt, stroke: (paint: luma(105), thickness: 0.7pt, dash: "dotted")))#h(3pt)#text(7.5pt, fill: luma(25))[ideal]],
+  ))
+}
+#let series-of(seq, par, ws) = chart-inputs.map(((c, label, colour, dashed)) => {
+  let s = ms(seq, c, "1")
+  (label, colour, dashed, ws.map(t => { let x = ms(par, c, t); if s == none or x == none { none } else { s / x } }))
+})
+
+// Laptop: course inputs from the bench CSVs; the extra worlds from
+// docs/lab/laptop-extra; 1000² and 2000² only at 8 and 16 workers (@larger).
+#let laptop-large-seq = (
+  (case: "1000x1000", threads: "1", min_ms: "27173"),
+  (case: "1000x1000_top20", threads: "1", min_ms: "9530"),
+  (case: "2000x2000", threads: "1", min_ms: "34698"),
+)
+#let laptop-large-par = (
+  (case: "1000x1000", threads: "8", min_ms: "3859"), (case: "1000x1000", threads: "16", min_ms: "2963"),
+  (case: "1000x1000_top20", threads: "8", min_ms: "1620"), (case: "1000x1000_top20", threads: "16", min_ms: "1485"),
+  (case: "2000x2000", threads: "8", min_ms: "4795"), (case: "2000x2000", threads: "16", min_ms: "3720"),
+)
+#let laptop-seq = seq-rows + laptop-large-seq + csv("lab/laptop-extra/results-seq.csv", row-type: dictionary)
+#let laptop-par = par-rows + laptop-large-par + csv("lab/laptop-extra/results-recut.csv", row-type: dictionary)
+// hyrax64: lab_bench's CSVs, as they arrive.
+#let hyrax-threads = ("1", "2", "4", "8", "16", "32", "64", "128")
+#let hyrax-seq = csv("lab/hyrax64/results-seq.csv", row-type: dictionary)
+#let hyrax-par = csv("lab/hyrax64/results-recut.csv", row-type: dictionary)
 
 *Setup.* A laptop, AMD Ryzen 7 7840HS (8 cores, 16 hardware threads,
 gcc 13.3), and hyrax64, 4 AMD Opteron 6380 (64 cores,
-2.5 GHz, 8 NUMA nodes, gcc 14.2) for @hyrax and @hyrax-chart; `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
+2.5 GHz, 8 NUMA nodes, gcc 14.2) for @hyrax and the right of @chart; `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
 excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
 
 #figure(
-  grid(
-    columns: 2,
-    column-gutter: 0.6em,
-    speedup-chart(course-series, W: 150pt, H: 92pt, R: 58pt, legend: false, title: [course inputs]),
-    speedup-chart(world-series, W: 150pt, H: 92pt, R: 58pt, legend: false, title: [generated worlds]),
-  ),
-  caption: [Laptop: speedup of the default build (recut every 10
-    generations) over the sequential build, best of 3. Dashed: ideal.
-    Left: course inputs (the unbalanced ones track 100x100, @speedups).
-    Right: generated worlds, 100 generations (10000²: 20); top 10%: a
-    4000² world with every animal in the top 10% of the rows. The wide
-    and tall worlds track 4000² within 3% (@larger).],
+  {
+    grid(
+      columns: 2,
+      column-gutter: 1em,
+      speedup-panel(series-of(laptop-seq, laptop-par, threads), threads, [laptop, 16 threads]),
+      speedup-panel(series-of(hyrax-seq, hyrax-par, hyrax-threads), hyrax-threads, [hyrax64, 64 cores]),
+    )
+    v(-2pt)
+    chart-legend
+  },
+  caption: [Speedup of the default build (recut every 10 generations)
+    over the sequential build: sequential time ÷ time, best of 3 (@times,
+    @larger, @hyrax). Dashed: every animal starts in the top 20% / 10% of
+    the rows. Not drawn: unbal01/02, which track 100x100, and the wide and
+    tall worlds, which track 4000²; the laptop ran 1000² and 2000² only
+    at 8 and 16 workers.],
 ) <chart>
 
 #grid(
@@ -412,49 +410,24 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
   ) <speedups>],
 )
 
-#let hyrax-seq = (9032, 6782, 34919, 69730)
-#let hyrax-ms = (
-  (10683, 5741, 3213, 1793, 1107, 748, 4950, 5278),
-  (8064, 4448, 2501, 1427, 915, 726, 4188, 1699),
-  (46756, 23982, 12898, 6938, 3926, 2325, 2559, 3365),
-  (121145, 57778, 29308, 15513, 8107, 4700, 4526, 4422),
-)
-#grid(
-  columns: (0.95fr, 1.05fr),
-  column-gutter: 1em,
-  align: top,
-  [#show table: set text(8pt)
-  #set table(inset: (x: 0.35em, y: 0.3em))
-  #figure(
-    table(
-      columns: 5,
-      align: (left, right, right, right, right),
-      [input], [workers], [strips (ms)], [tiles (ms)], [strips ÷ tiles],
-      [100x100], [1], [4362], [3995], [1.09],
-      [100x100], [16], [558], [513], [1.09],
-      [unbal01], [1], [3655], [2962], [1.23],
-      [unbal01], [16], [508], [425], [1.20],
-      [200x200], [1], [16774], [15072], [1.11],
-      [200x200], [16], [1958], [2049], [0.96],
-    ),
-    caption: [Row strips (v2) against tiles, static zones: time in ms, best of 3.],
-  ) <versions>],
-  [#figure(
-    speedup-chart(
-      (("100x100", rgb("#f47230")), ("unbal01", rgb("#00b894")), ("200x200", rgb("#f2a600")), ("1000²", rgb("#257de0")))
-        .enumerate().map(((k, (name, colour))) => (name, colour, hyrax-ms.at(k).map(x => hyrax-seq.at(k) / x))),
-      ws: ("1", "2", "4", "8", "16", "32", "64", "128"),
-      ymax: 16,
-      W: 150pt,
-      R: 68pt,
-      H: 88pt,
-      legend: false,
-      title: [hyrax64],
-    ),
-    caption: [hyrax64: speedup of the default build over the sequential
-      build, from @hyrax. Dashed: ideal, up to 16.],
-  ) <hyrax-chart>],
-)
+#[
+#show table: set text(8pt)
+#set table(inset: (x: 0.4em, y: 0.3em))
+#figure(
+  table(
+    columns: 5,
+    align: (left, right, right, right, right),
+    [input], [workers], [strips (ms)], [tiles (ms)], [strips ÷ tiles],
+    [100x100], [1], [4362], [3995], [1.09],
+    [100x100], [16], [558], [513], [1.09],
+    [unbal01], [1], [3655], [2962], [1.23],
+    [unbal01], [16], [508], [425], [1.20],
+    [200x200], [1], [16774], [15072], [1.11],
+    [200x200], [16], [1958], [2049], [0.96],
+  ),
+  caption: [Row strips (v2) against tiles, static zones: time in ms, best of 3.],
+) <versions>
+]
 
 
 
@@ -530,7 +503,7 @@ static zones stall (most workers own empty tiles) and recutting is
 2.0--2.4#sym.times faster on 1000² top 20% and 3.3#sym.times on 4000²
 top 10%.
 
-*hyrax64* (@hyrax, @hyrax-chart) differs in three ways. Its cores are
+*hyrax64* (@hyrax, @chart) differs in three ways. Its cores are
 2.3--2.6#sym.times slower and its atomics far costlier: one worker is
 18--74% slower than the sequential build (most on 1000², with the most
 claims), so the two speedups part: 14.8#sym.times over the sequential
