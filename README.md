@@ -78,8 +78,6 @@ finds `<logger/logger.h>`; otherwise it clones the pinned commits into
 `lib/vendor/` on the first build (git and network needed once; `make vendor`
 does the same on purpose, for an offline copy).
 
-Open items and decisions are tracked in `TODO.md`.
-
 ## Usage
 
 ```
