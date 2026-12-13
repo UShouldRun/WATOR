@@ -482,31 +482,3 @@ wait for the one or two that hold the animals), while recutting reaches
 7.0#sym.times: 3.3#sym.times faster. Past the 16 hardware threads every input slows down
 (@oversub): workers wait for descheduled neighbours, and each recut for
 all of them.
-
-= Difficulties and future work
-
-*The rules.* Our first sequential version matched the $5 times 5$ and
-$10 times 10$ examples but not $20 times 20$. A bisection tool
-(`tools/bisect_gen.py`) compared our run with the per-generation
-reference snapshots and found the first diverging generation, which
-exposed two subtleties: a fox starves _before_ trying an empty cell, and a
-conflict compares the age _after_ the move, so a procreating animal (age
-reset to 0) loses to a younger one that is not procreating.
-
-*One writer per cell.* The design first had the destination's owner also
-write the movers' source cells, possibly in another worker's tile; that
-lets a worker two zones away read a cell still being written.
-Noticing that a source's outcome never depends on the conflict (a loser
-just disappears) moved those writes to pass 1, by the source's owner:
-every cell then has one writer, and only the claim bits cross zones.
-
-*Performance of the index.* The first tiled build was 20% slower than the
-row strips; profiling showed 16% of the time in a bit-by-bit Morton
-encoding inside every tree update, replaced by the usual mask-and-shift
-spread.
-
-*Future work.* Weighing tiles by their measured pass time instead of
-their animals, recutting only when the imbalance is large, tuning the
-tile size, and the block-wide layouts the tiles allow
--- one `u32` of grid and one `u64` of claims per $4 times 4$ block, so a
-block's claims are one atomic operation instead of eight.
