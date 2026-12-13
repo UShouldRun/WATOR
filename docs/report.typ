@@ -350,8 +350,9 @@ recuts, prints the same world.
   if s == none or vals.any(v => v == none) { none } else { (label, colour, vals.map(v => s / v)) }
 }).filter(x => x != none)
 
-*Setup.* AMD Ryzen 7 7840HS (8 cores, 16 hardware threads), gcc 13.3
-with `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
+*Setup.* A laptop, AMD Ryzen 7 7840HS (8 cores, 16 hardware threads,
+gcc 13.3), for Figure 2 and Tables 1--5, and hyrax64, 4 AMD Opteron 6380 (64 cores,
+2.5 GHz, 8 NUMA nodes, gcc 14.2), for @hyrax; `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
 excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
 
 #figure(
@@ -391,10 +392,7 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
   caption: [Speedup, from @times: sequential time ÷ parallel time / 1-worker time ÷ parallel time.],
 ) <speedups>
 
-#grid(
-  columns: (1.15fr, 1fr),
-  column-gutter: 10pt,
-  [#figure(
+#figure(
     table(
       columns: 5,
       align: (left, right, right, right, right),
@@ -409,24 +407,7 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     caption: [Previous version (row strips, v2) against this one
       (tiles), both with static zones: simulation time in ms, best of
       3. Last column above 1: the tiles are faster.],
-  ) <versions>],
-  [#figure(
-    table(
-      columns: 4,
-      align: (left,) + (right,) * 3,
-      [input #h(1fr) workers], [16], [32], [64],
-      [100x100],          [527],  [1033], [965],
-      [unbal01],          [398],  [733],  [794],
-      [200x200],          [1883], [2824], [2389],
-      [1000², balanced],  [3006], [4240], [3577],
-      [1000², top 20%],   [1483], [2090], [2367],
-      [2000², balanced],  [3798], [5089], [4473],
-    ),
-    caption: [Past the 16 hardware threads: simulation time in ms of
-      the default build at 16, 32 and 64 workers (course inputs best of
-      3, larger worlds one run). Larger is slower.],
-  ) <oversub>],
-)
+  ) <versions>
 
 #figure(
   table(
@@ -461,37 +442,51 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     sequential build's. Seeds 1--8 in table order.],
 ) <larger>
 
+#figure(
+  table(
+    columns: 6,
+    align: (left,) + (right,) * 5,
+    [workers], [100x100], [unbal01], [unbal02], [200x200], [1000²],
+    [seq. (ms)], [9032], [6782], [8739], [34919], [69730],
+    [1],   [0.85 / 1.00], [0.84 / 1.00], [0.84 / 1.00], [0.75 / 1.00], [0.58 / 1.00],
+    [2],   [1.57 / 1.86], [1.52 / 1.81], [1.56 / 1.85], [1.46 / 1.95], [1.21 / 2.10],
+    [4],   [2.81 / 3.32], [2.71 / 3.22], [2.74 / 3.25], [2.71 / 3.62], [2.38 / 4.13],
+    [8],   [5.04 / 5.96], [4.75 / 5.65], [4.90 / 5.80], [5.03 / 6.74], [4.50 / 7.81],
+    [16],  [8.16 / 9.65], [7.41 / 8.81], [8.37 / 9.92], [8.89 / 11.91], [8.60 / 14.94],
+    [32],  [12.07 / 14.28], [9.34 / 11.11], [12.55 / 14.87], [15.02 / 20.11], [14.84 / 25.78],
+    [64],  [1.82 / 2.16], [1.62 / 1.93], [8.63 / 10.23], [13.64 / 18.27], [15.41 / 26.77],
+    [128], [1.71 / 2.02], [3.99 / 4.75], [3.84 / 4.55], [10.38 / 13.89], [15.77 / 27.39],
+  ),
+  caption: [hyrax64, default build (recut every 10 generations): speedup
+    over the sequential build / over 1 worker, best of 3; first row: the
+    sequential time in ms. 1000² as in @larger.],
+) <hyrax>
 
-*Discussion.* The sequential build and one worker take about the same
-time (@times): with nothing to wait for, the parallel machinery costs
-only its uncontended atomics. The speedup grows with the world (@chart,
-@speedups): a $20 times 20$ world is 25 tiles of $4 times 4$, too little
-work per pass to cover two synchronisation points, while the
-$100 times 100$ and $200 times 200$ worlds reach 6--6.5#sym.times at 8
-workers. Past 8 workers the gain flattens: these runs had 8 physical
-cores, so 16 workers share them, and each one waits a quarter to a half
-of its time. The unbalanced inputs behave like the balanced one, as the
-load-balancing measurements predicted. Against the row-strip kernel
-(@versions), the tiles are 1.1--1.2#sym.times faster on one worker, most
-on the unbalanced input, where whole blocks are empty; at 16 workers they
-stay ahead on $100 times 100$ but fall slightly behind on $200 times 200$,
-where the second synchronisation point per sub-step costs more than the
-index saves. Against the row-strip kernel on one worker, the tiled build at
-16 workers (@times) is 7.5--8.5#sym.times faster: the 1.1--1.2#sym.times
-algorithm gain times the parallel speedup. On larger worlds (@larger) each pass has more work per
-synchronisation point: 7--7.2#sym.times at 8 workers and 9.2--9.3#sym.times
-at 16 on the balanced ones, and the tiles beat the row strips by
-1.2--2.7#sym.times. With every animal in the top 20% of a 1000² world, they
-take hundreds of generations to reach the bottom zones, and recutting is
-2.4#sym.times faster than static zones at 8 workers and 2.0#sym.times at
-16; on the balanced worlds both are within 3%. The extra worlds
-(below the line in @larger) confirm both points at a larger scale. The balanced ones reach
-7.4--7.7#sym.times at 16 workers whatever their shape, wide or tall,
-since the tiles favour neither direction; $10000^2$ reaches only
-5.7--6.0#sym.times, as 20 generations over $10^8$ cells are bound by
-memory traffic. With every animal in the top 10% of a $4000^2$ world,
-static zones stall at 2.1#sym.times (most workers own empty tiles and
-wait for the one or two that hold the animals), while recutting reaches
-7.0#sym.times: 3.3#sym.times faster. Past the 16 hardware threads every input slows down
-(@oversub): workers wait for descheduled neighbours, and each recut for
-all of them.
+
+*Discussion.* On the laptop the sequential build and one worker take
+about the same time (@times): uncontended atomics cost little. The
+speedup grows with the world (@chart, @speedups): $20 times 20$ is 25
+tiles, too little work to cover two synchronisation points per pass,
+while $100 times 100$ and $200 times 200$ reach 6--6.5#sym.times at 8
+workers and flatten past 8, the physical cores. Against the row strips (@versions) the
+tiles are 1.1--1.2#sym.times faster on one worker, and the tiled build
+at 16 workers is 7.5--8.5#sym.times faster than the strips on one: the
+algorithm gain times the parallel speedup. On larger worlds (@larger)
+each pass has more work: 9.2--9.3#sym.times at 16 workers on the
+balanced ones, whatever their shape (wide or tall: 7.4--7.7#sym.times),
+except $10000^2$ (5.7--6.0#sym.times, 20 generations over $10^8$ cells,
+bound by memory traffic). Balanced, static and recut zones are within
+6%. With every animal in the top rows, static zones stall (most workers
+own empty tiles and wait for the few that hold the animals): recutting
+is 2.0--2.4#sym.times faster on 1000² top 20% and 3.3#sym.times on
+4000² top 10% at 8 and 16 workers.
+
+*hyrax64* (@hyrax) differs in three ways. Its cores are
+2.3--2.6#sym.times slower and its atomics far costlier: one worker is
+18--74% slower than the sequential build (most on 1000², with the most
+claims), so the two speedups part: 14.8#sym.times over the sequential
+build, 25.8#sym.times over one worker on 1000² at 32 workers. Its 64
+cores are 32 modules of two sharing the instruction fetch and the L2:
+the speedup grows to 32 workers and stays flat beyond. Past that the
+small inputs collapse (under 3 tiles per worker, on a shared machine). Recutting helps as on the
+laptop: 2.4#sym.times over static zones on 1000² top 20% at 8 workers.

@@ -74,8 +74,9 @@
     stroke: (_, y) => (
       top: if y == 0 { 0.8pt } else if y == 1 { 0.4pt } else { 0pt },
     ),
-    inset: (x: 0.6em, y: 0.45em),
+    inset: (x: 0.55em, y: 0.3em),
   )
+  show table: set text(9.5pt)
   show table: it => block(stroke: (bottom: 0.8pt), it)
   show table: set par(justify: false)
   show table.cell.where(y: 0): set text(weight: "bold")
