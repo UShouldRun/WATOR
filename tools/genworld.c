@@ -94,8 +94,13 @@ static bool __genworld_binary(const i32 R, const i32 C, const i32 GEN, const u64
   }
 
   const WatorBinHeader h = {
-    .s_gen_proc_rabbits = 3, .s_gen_proc_foxes = 20, .s_gen_food_foxes = 10,
-    .s_gen = GEN, .s_rows = R, .s_cols = C, .s_objects = n_objects,
+    .s_gen_proc_rabbits = 3, 
+    .s_gen_proc_foxes = 20, 
+    .s_gen_food_foxes = 10,
+    .s_gen = GEN, 
+    .s_rows = R, 
+    .s_cols = C, 
+    .s_objects = n_objects,
   };
   wator_bin_header_write(file, &h);
 
