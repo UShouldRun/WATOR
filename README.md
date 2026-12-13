@@ -210,15 +210,21 @@ typst compile docs/report.typ
 sequential, static-zone (`REBALANCE=0`) and recut (`REBALANCE=10`)
 binaries, generates the larger worlds of the report, runs every input
 for 1 to 128 workers, checks every output, and writes the CSVs, a
-static-vs-recut summary and the machine description into
-`bench-<host>/`. Every finished (build, input, workers) row is a
-checkpoint: after a crash or a lost session, run the same command again
-and it resumes where it stopped. It never touches git: it zips the
-results into `lab-results/` after the standard inputs and again after
-the extra worlds (`SEND_TO=user@host:dir/` also copies each zip there
-with rsync over SSH). Run alone, outside a checkout, it first clones
-the repository over SSH into `./WATOR`. Start it detached, so it
-survives the SSH session: `nohup bash lab_bench.sh >> lab_bench.log 2>&1 &`.
+static-vs-recut summary and the machine description. Every finished
+(build, input, workers) row is a checkpoint: after a crash or a lost
+session, run the same command again and it resumes where it stopped.
+
+`make lab-zip` puts in `build/lab/` the script and `wator-lab.zip`, only
+what the run needs (sources, vendored libraries, examples, `.git`).
+Copy that folder to the machine, start the script there detached, and it
+unzips the project, runs, and after the standard inputs and again after
+the extra worlds rsyncs a zip of the results to `SEND_TO` over SSH:
+
+```
+rsync -av build/lab/ LOGIN@MACHINE:lab/
+ssh LOGIN@MACHINE 'cd lab && SEND_TO=USER@LAPTOP:wator-results/ nohup bash lab_bench.sh >> lab_bench.log 2>&1 &'
+```
+
 Options are at the top of the script.
 
 # Authors

@@ -24,6 +24,8 @@
 #   make REBALANCE=N recut the zones by animals every N generations
 #                    (default 10, 0 = static zones; `make clean` first too)
 #   make vendor      copy the user libraries into lib/vendor (see below)
+#   make lab-zip     build/lab/: wator-lab.zip (only what the lab benchmark
+#                    needs) and tools/lab_bench.sh, to rsync to the lab machine
 #   make clean       remove build dirs and binaries
 #
 # User libraries (github.com/UShouldRun), for the journal: OdenJournal
@@ -78,7 +80,7 @@ ifdef REBALANCE
 override CFLAGS  += -DWATOR_REBALANCE_EVERY=$(REBALANCE)
 endif
 
-.PHONY: all test tsan clean vendor
+.PHONY: all test tsan clean vendor lab-zip
 
 all: $(ECO) $(ECO_SEQ) $(TEST_BIN) $(GENWORLD)
 
@@ -131,6 +133,20 @@ $(VENDOR)/include:
 	rm -rf $(VENDOR); mv "$$tmp/vendor" $(VENDOR)
 
 vendor: $(VENDOR)/include
+
+# What tools/lab_bench.sh needs to build and run, nothing else: the makefile,
+# the sources (vendored libraries included), genworld, the script, the
+# course inputs with their outputs, and .git (the run records its commit).
+LAB := $(BUILD)/lab
+lab-zip: | $(DEPS)
+	rm -rf $(LAB) && mkdir -p $(LAB)/stage
+	cp -r --parents .git makefile src $(COMPONENTS:%=lib/%/include) $(COMPONENTS:%=lib/%/src) \
+	  $(VENDOR)/include $(VENDOR)/src tools/genworld.c tools/lab_bench.sh \
+	  $(wildcard examples/input* examples/output*) $(LAB)/stage/
+	cd $(LAB)/stage && zip -q -r ../wator-lab.zip .
+	cp tools/lab_bench.sh $(LAB)/
+	rm -rf $(LAB)/stage
+	@echo "$(LAB)/wator-lab.zip: $$(du -h $(LAB)/wator-lab.zip | cut -f1); rsync $(LAB)/ to the lab machine"
 
 test: $(TEST_BIN)
 	./$(TEST_BIN)

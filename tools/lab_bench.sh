@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Full benchmark for the lab machine: static zones and recut zones, 1 to 128
 # workers, on the course inputs and on larger generated worlds; resumable.
-# It never touches git: the results are zipped after the standard inputs
-# and again after the extra worlds, and each zip can be sent over SSH with
-# rsync to another computer (SEND_TO), from where they are passed on.
+#
+# How it is run (from another computer, the laptop):
+#   make lab-zip                          # build/lab/: wator-lab.zip + this script
+#   rsync -av build/lab/ LOGIN@MACHINE:lab/
+#   ssh LOGIN@MACHINE
+#   cd lab && SEND_TO=USER@LAPTOP:wator-results/ nohup bash lab_bench.sh >> lab_bench.log 2>&1 &
+# The script unzips wator-lab.zip into wator-lab/ and runs there. It zips
+# the results after the standard inputs and again after the extra worlds,
+# and rsyncs each zip back to SEND_TO over SSH (the laptop must accept SSH
+# from the machine). If it cannot, fetch them from the laptop instead:
+#   rsync -av LOGIN@MACHINE:lab/wator-lab/lab-results/ ./wator-results/
 #
 # What it does, all inside one output directory (default bench-<host>/):
 #   1. records the machine (CPU, cores, NUMA, gcc) in machine.txt;
@@ -11,7 +19,6 @@
 #        ecosystem-seq     sequential baseline (-DWATOR_SEQUENTIAL)
 #        ecosystem-static  zones fixed at the start   (make REBALANCE=0)
 #        ecosystem-recut   zones recut every $RECUT generations (default build)
-#      then restores the default build of the checkout;
 #   3. puts the inputs in worlds/: the course examples (text, stdin/stdout)
 #      with their reference outputs, plus generated worlds in the binary
 #      format (build/genworld -b; ecosystem -b -i ... -o ...): the larger
@@ -25,8 +32,8 @@
 #      results into lab-results/ in the checkout, twice:
 #        wator-lab-<host>-<id>-1-standard.zip  the course examples and LARGE
 #        wator-lab-<host>-<id>-2-all.zip       everything, EXTRA included
-#      (<id> is random, so zips from two machines never share a name); with
-#      SEND_TO set, each zip is copied there with rsync over SSH.
+#      (<id> is random, so zips from two machines never share a name) and
+#      rsyncs each to SEND_TO over SSH.
 #
 # Checkpoints: each (build, input, workers) row is appended to its CSV as
 # soon as its repetitions finish, and every step skips what is already in
@@ -35,8 +42,8 @@
 # are kept, so a resumed run uses the same builds, with a warning if the
 # sources changed since (RESET=1 starts over).
 #
-# Usage: from a checkout (tools/lab_bench.sh), or as a lone file anywhere
-# (bash lab_bench.sh), which clones REPO over SSH into ./WATOR first:
+# Usage: from the project (tools/lab_bench.sh), or as a lone file next to
+# wator-lab.zip (bash lab_bench.sh [zip]), which unzips it first:
 #   tools/lab_bench.sh                       # everything, resumable
 #   THREADS="1 8 64" REPS=1 tools/lab_bench.sh
 #   CASES="100x100 200x200" tools/lab_bench.sh   # only these (names without "input")
@@ -46,7 +53,7 @@
 #   OUT=mydir tools/lab_bench.sh             # another output directory
 #   RESET=1 tools/lab_bench.sh               # discard the checkpoints, start over
 #   SEND_TO=me@laptop:wator/ tools/lab_bench.sh  # rsync each zip there (SSH)
-#   CLONE_DIR=~/w REPO=git@github.com:me/fork.git bash lab_bench.sh  # where / what to clone
+#   WORK=~/w bash lab_bench.sh my.zip        # unzip my.zip into ~/w
 #   TIMEOUT=900 tools/lab_bench.sh           # seconds per run before it counts as hung
 #
 # Long run (a few hours on 16 hardware threads with the defaults, most of
@@ -57,9 +64,6 @@
 # A world has at most as many workers as tiles (wator_run caps T): 5x5 runs
 # at most 4, 10x10 9, 20x20 25 workers; 100x100 and 200x200 have 169 tiles.
 #
-# Without SEND_TO, fetch the zips from the other computer instead, e.g.
-#   rsync -av LOGIN@MACHINE:WATOR/lab-results/ ./lab-results/
-#
 # To feed the report afterwards (its tables use the recut build, 1-16 workers):
 #   unzip the zip into docs/lab/<host>-<id>/, then
 #   cp docs/lab/<host>-<id>/results-recut.csv docs/results.csv
@@ -68,29 +72,34 @@
 
 set -u
 
-# The checkout to measure: the one holding this script, or else a clone of
-# REPO over SSH (any GitHub key can read the public repository) in
-# CLONE_DIR, updated if it is already there. Then run that checkout's
-# script from a private copy (removed at exit): bash reads a script as it
-# runs, and a git pull during the run would rewrite the file.
-REPO=${REPO:-git@github.com:UShouldRun/WATOR.git}
+# The project to measure: the one holding this script, or else the zip of
+# `make lab-zip` (first argument, default ./wator-lab.zip), unzipped into
+# WORK (default ./wator-lab) once; a resumed run reuses that folder. Then
+# run the project's script from a private copy (removed at exit), so the
+# file can change on disk without breaking the run.
 if [[ -z ${LAB_BENCH_ROOT:-} ]]; then
   here=$(cd "$(dirname "$0")" && pwd)
   if [[ -f $here/../makefile && -d $here/../lib/wator ]]; then
     LAB_BENCH_ROOT=$(cd "$here/.." && pwd)
   else
-    LAB_BENCH_ROOT=${CLONE_DIR:-$PWD/WATOR}
-    if [[ -d $LAB_BENCH_ROOT/.git ]]; then
-      echo "updating $LAB_BENCH_ROOT"
-      git -C "$LAB_BENCH_ROOT" pull -q --ff-only || echo "WARNING: could not update $LAB_BENCH_ROOT; measuring it as it is"
+    zip=${1:-wator-lab.zip}
+    LAB_BENCH_ROOT=${WORK:-$PWD/wator-lab}
+    if [[ ! -f $LAB_BENCH_ROOT/makefile ]]; then
+      [[ -f $zip ]] || { echo "ERROR: $zip not found (make lab-zip builds it; rsync it here)"; exit 1; }
+      echo "unzipping $zip into $LAB_BENCH_ROOT"
+      mkdir -p "$LAB_BENCH_ROOT"
+      if command -v unzip > /dev/null; then
+        unzip -q -o "$zip" -d "$LAB_BENCH_ROOT"
+      else
+        python3 -m zipfile -e "$zip" "$LAB_BENCH_ROOT"
+      fi || { echo "ERROR: cannot unzip $zip"; exit 1; }
     else
-      echo "cloning $REPO into $LAB_BENCH_ROOT"
-      git clone -q "$REPO" "$LAB_BENCH_ROOT" || { echo "ERROR: cannot clone $REPO (is an SSH key for GitHub loaded?)"; exit 1; }
+      echo "using $LAB_BENCH_ROOT (already unzipped)"
     fi
   fi
 
   copy=$(mktemp) && cp "$LAB_BENCH_ROOT/tools/lab_bench.sh" "$copy" || exit 1
-  LAB_BENCH_ROOT=$LAB_BENCH_ROOT LAB_BENCH_COPY=$copy LAB_BENCH_CWD=$PWD exec bash "$copy" "$@"
+  LAB_BENCH_ROOT=$LAB_BENCH_ROOT LAB_BENCH_COPY=$copy LAB_BENCH_CWD=$PWD exec bash "$copy"
 fi
 
 ROOT=$LAB_BENCH_ROOT
@@ -139,7 +148,9 @@ RUN="$HOST-$(cat "$OUT/run-id")"
 ZIPS="$ROOT/lab-results"
 
 # Checked up front, so a long run does not end in a surprise.
-if [[ -n $SEND_TO ]]; then
+if [[ -z $SEND_TO ]]; then
+  log "WARNING: SEND_TO not set: the result zips stay in $ZIPS"
+else
   command -v rsync > /dev/null || log "WARNING: rsync not found: the zips will stay in $ZIPS"
   if [[ $SEND_TO == *:* ]] && ! timeout 30 ssh -o BatchMode=yes "${SEND_TO%%:*}" true 2> /dev/null; then
     log "WARNING: cannot log in to ${SEND_TO%%:*} without a password now: the zips stay in $ZIPS if sending fails"
@@ -180,8 +191,6 @@ if [[ ! -x $B/ecosystem-static || ! -x $B/ecosystem-recut || ! -x $B/ecosystem-s
   log "building recut (REBALANCE=$RECUT)"
   build "$RECUT" recut
   cp build/ecosystem-seq "$B/" && cp build/genworld "$B/"
-  log "restoring the default build"
-  make clean > /dev/null && make -j"$(nproc)" > /dev/null 2>&1
 else
   log "builds: kept from the first run"
 fi
@@ -313,7 +322,7 @@ run_names() {  # run_names <name>...
 # with SEND_TO, copies it there with rsync over SSH.
 __zip() {  # __zip <label>
   local zip="$ZIPS/wator-lab-$RUN-$1.zip"
-  local files=("$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt" "$OUT/commit" "$OUT"/build-*.log)
+  local files=("$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt")
   local logf
   for logf in "${LAB_BENCH_CWD:-$ROOT}/lab_bench.log" "$ROOT/lab_bench.log"; do
     if [[ -f $logf ]]; then
