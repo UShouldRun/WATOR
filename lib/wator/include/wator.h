@@ -9,8 +9,8 @@
  *
  * * Wator:
  * - What: one s_rows x s_cols grid and its simulation parameters.
- * - When: created once, loaded from an input file, run for s_gen
- *   generations, printed, destroyed.
+ * - When: created once, loaded by wator_io (wator_io.h), run for s_gen
+ *   generations, written by wator_io, destroyed.
  * - Time Complexity: O(s_gen * s_rows * s_cols) to run, O(s_rows * s_cols)
  *   to load or print.
  *
@@ -22,16 +22,12 @@
 #ifndef __WATOR_H__
 #define __WATOR_H__
 
-#include <stdio.h>
-
 #include "utils.h"
 
 typedef struct wator Wator;
 
 Wator* wator_create  (void);
 bool   wator_destroy (Wator* wator);
-bool   wator_load    (Wator* wator, FILE* in);
 bool   wator_run     (Wator* wator, const i32 s_threads);
-void   wator_print   (const Wator* wator, FILE* out);
 
 #endif // !__WATOR_H__

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wator_io.h"
 #include "wator_private.h"
 #include "quadtree_private.h"
 
@@ -46,7 +47,7 @@ static bool __test_load_str(Wator* w, const char* s) {
   FILE* f = fmemopen((void*) s, strlen(s), "r");
   assert(f);
 
-  bool ok = wator_load(w, f);
+  bool ok = wator_io_load(w, f);
   fclose(f);
 
   return ok;
@@ -58,7 +59,7 @@ static char* __test_print_to_str(const Wator* w) {
   FILE* out = open_memstream(&buf, &len);
   assert(out);
 
-  wator_print(w, out);
+  wator_io_print(w, out);
   fclose(out);
 
   return buf;

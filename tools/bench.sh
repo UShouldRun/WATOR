@@ -20,7 +20,7 @@ set -u
 
 cd "$(dirname "$0")/.."
 
-BIN=${BIN:-./ecosystem}
+BIN=${BIN:-./build/ecosystem}
 EX=${EX:-examples}
 REPS=${REPS:-5}
 THREADS=${THREADS:-"1 2 4 8 16"}

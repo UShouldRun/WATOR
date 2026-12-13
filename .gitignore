@@ -1,8 +1,6 @@
-lib/wator/build/
-lib/quadtree/build/
-test/wator/twator
-ecosystem
-ecosystem-seq
-tools/genworld
+build/
+lib/*/build/
+lib/vendor/build/
 compile_commands.json
 *.zip
+bench-*/

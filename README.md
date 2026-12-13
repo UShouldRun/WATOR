@@ -54,29 +54,78 @@ hungry.
 ## Building
 
 ```
-make          # build libwator.a, libquadtree.a, ecosystem, ecosystem-seq and the tests
+make          # build the components and build/{ecosystem,ecosystem-seq,twator,genworld}
 make test     # run the test program
 make tsan     # rebuild with -fsanitize=thread and run the tests
 make clean && make STATS=1   # print per-worker work / wait times to stderr
 make clean && make REBALANCE=N   # recut the zones by load every N generations
 ```
 
+The code is four components, each `lib/<name>/{include,src,build}` with a
+public and a private header, built as a static `lib<name>.a`: `wator` (the
+world and the simulation), `quadtree` (the occupancy and claims trees),
+`wator_io` (reading and writing worlds: `wator_io_text.c` and
+`wator_io_binary.c`, two codecs behind one interface) and `journal` (the
+log). `src/main.c` uses them; every program goes to `build/`.
+
+Errors and diagnostics go through the journal (`lib/journal`)
+on top of the author's C libraries (github.com/UShouldRun): **OdenJournal**
+(logging), **CString8** (strings), **Arena-Allocator** (arenas) and
+**CVector** (header only). The makefile uses, in order: `lib/vendor/` if it
+exists (it is committed); the installed copies (`make install` in each repo) if the compiler
+finds `<logger/logger.h>`; otherwise it clones the pinned commits into
+`lib/vendor/` on the first build (git and network needed once; `make vendor`
+does the same on purpose, for an offline copy).
+
 Open items and decisions are tracked in `TODO.md`.
 
 ## Usage
 
 ```
-./ecosystem [n_threads] < input_file > output_file
+./build/ecosystem [n_threads] < input_file > output_file
 ```
 
 - `n_threads`: number of parallel workers (default: 1, run on the calling thread)
 - `input_file`: the initial ecosystem state
 - `output_file`: the final ecosystem state
 
+That is the course interface (text on stdin and stdout). For larger worlds
+there are options; reading and writing then use `n_threads` threads too:
+
+```
+./build/ecosystem [n_threads] [-i input] [-o output] [-b] [-c] [-v]
+```
+
+- `-i input` / `-o output`: files instead of stdin / stdout (a regular file
+  is mapped and parsed in parallel, and written with parallel `pwrite`s)
+- `-b`: write the binary format instead of text; the input format is
+  detected, so binary input needs no flag
+- `-c`: convert only: read and write, no simulation (N_GEN is kept)
+- `-v`: verbose: read and write times, with call sites
+
+The simulation time (I/O excluded) is printed to stderr either way.
+
+### Binary format
+
+For the extra, larger worlds (`lib/wator_io/include/wator_format.h`): a 48-byte
+header (magic `WATORBN1`, the 6 parameters, the object count) and the grid
+itself, row-major, 2 bits per cell (0 empty, 1 rock, 2 rabbit, 3 fox): a
+10000x10000 world is 25 MB instead of 111 MB of text, and is read and
+written with no parsing. On that world, end to end with N_GEN = 0, the old
+`fscanf`/`fprintf` I/O took 1.86 s; the new text I/O 0.83 s on 1 thread and
+0.18 s on 16; binary 0.10 s on 16.
+
+```
+build/genworld -b 10000 10000 20 8 > world.bin             # generate (binary)
+build/ecosystem 16 -b -i world.bin -o final.bin            # run
+build/ecosystem 16 -c -i final.bin -o final.txt            # back to text
+build/ecosystem 1 -c -b < examples/input200x200 > in.bin   # text to binary
+```
+
 ### Example
 
 ```
-./ecosystem 4 < examples/input5x5 > examples/output5x5
+./build/ecosystem 4 < examples/input5x5 > examples/output5x5
 ```
 
 ### Input Format
@@ -126,7 +175,7 @@ Each sub-step runs in two passes, with a publish after each:
    oldest claimant (after the move), ties to the least hungry fox
 
 Between recuts there is no global barrier: a worker only waits for its
-neighbours to finish the pass before (see `sync.c`).
+neighbours to finish the pass before (see `wator_sync.c`).
 
 ## Test Files
 
@@ -136,8 +185,8 @@ The `examples/` directory includes:
 - Balanced and unbalanced test cases
 
 Larger worlds (same density, optionally with every animal packed into
-the top rows) come from `tools/genworld R C GEN SEED [TOP]` (built by
-`make`); the report's larger-worlds table uses `1000 1000 1000 1`,
+the top rows) come from `build/genworld R C GEN SEED [TOP]` (built by
+`make` from `tools/genworld.c`); the report's larger-worlds table uses `1000 1000 1000 1`,
 `1000 1000 1000 2 0.2` and `2000 2000 300 3`.
 
 `ecosystem-seq` is the sequential baseline: the same sources built with
@@ -154,9 +203,22 @@ recompile the report:
 
 ```
 CSV=docs/results.csv REPS=3 tools/bench.sh
-BIN=./ecosystem-seq THREADS=1 CSV=docs/results-seq.csv REPS=3 tools/bench.sh
+BIN=./build/ecosystem-seq THREADS=1 CSV=docs/results-seq.csv REPS=3 tools/bench.sh
 typst compile docs/report.typ
 ```
+
+`tools/lab_bench.sh` is the full run for the lab machine: it builds the
+sequential, static-zone (`REBALANCE=0`) and recut (`REBALANCE=10`)
+binaries, generates the larger worlds of the report, runs every input
+for 1 to 128 workers, checks every output, and writes the CSVs, a
+static-vs-recut summary and the machine description into
+`bench-<host>/`. Every finished (build, input, workers) row is a
+checkpoint: after a crash or a lost session, run the same command again
+and it resumes where it stopped. At the end it copies the results to
+`docs/lab/<host>/`, commits them on `main` and pushes (`COMMIT=0` to
+skip). Start it detached, so it survives the SSH session:
+`nohup tools/lab_bench.sh >> lab_bench.log 2>&1 &`. Options are at the
+top of the script.
 
 # Authors
 

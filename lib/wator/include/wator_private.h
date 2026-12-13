@@ -242,6 +242,11 @@ struct wator {
   // The single allocation behind tiling (raw pointer from calloc, before
   // the WATOR_TILE_ALIGN alignment); free this.
   void* mem;
+
+  // Set by a successful wator_run: wator_write then writes N_GEN = 0 (no
+  // generations left, as the format wants), and a world written without
+  // a run (ecosystem -c, a conversion) keeps its N_GEN.
+  bool run;
 };
 
 /*
@@ -273,7 +278,7 @@ struct wator_process {
   i32 s_threads;
 
   // procs[0] only: passes completed when the current zones were cut. The
-  // other workers wait for it at a rebalance (see balance.c).
+  // other workers wait for it at a rebalance (see wator_balance.c).
   _Atomic i32 zones_at;
 
 #ifdef WATOR_STATS  // make STATS=1: per-worker timings, printed after the run
@@ -381,6 +386,8 @@ void __wator_free        (Wator* wator);
 // Rebuilds every tile's occupancy tree from world[0] (load, and tests
 // that edit the grid directly).
 void __wator_count_tiles (Wator* wator);
+// The same for the tiles in slots [slot_begin, slot_end) only (parallel load).
+void __wator_count_tiles_range (Wator* wator, const i32 slot_begin, const i32 slot_end);
 
 /* ====================# PROCESS #==================== */
 

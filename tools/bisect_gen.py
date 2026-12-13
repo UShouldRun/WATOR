@@ -14,7 +14,7 @@
   deterministic, so the state of generation k depends only on the first k
   generations: "diverges at generation k" is therefore monotone in k, and
   a binary search over k suffices. Each probe rewrites the input file
-  with N_GEN = k, runs ./ecosystem 1 and compares the positions of
+  with N_GEN = k, runs ./build/ecosystem 1 and compares the positions of
   RABBIT / FOX / ROCK with the snapshot panel.
 * Cost:
   O(log G) simulation runs, each O(k * R * C) for k generations.
@@ -26,7 +26,7 @@ import subprocess
 
 SNAP = "examples/allgen20x20"  # per-generation snapshots (ground truth)
 INP  = "examples/input20x20"   # input file of the matching simulation
-BIN  = "./ecosystem"           # binary under test
+BIN  = "./build/ecosystem"           # binary under test
 
 
 # ====================# SNAPSHOT PARSING #====================

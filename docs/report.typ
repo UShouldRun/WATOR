@@ -19,8 +19,8 @@
   course: "Parallel Computing 2026/27",
   institution: "Faculty of Sciences · University of Porto",
   abstract: [
-    We simulate foxes, rabbits and rocks on an $R times C$ grid for `N_GEN`
-    generations with pthreads. The world is stored as square tiles in Z
+    We simulate foxes, rabbits and rocks on a grid of $R$ rows and $C$
+    columns for `N_GEN` generations with pthreads. The world is stored as square tiles in Z
     (Morton) order, indexed by quad trees, so the work follows the animals
     rather than the area. Each sub-step has two passes: every animal
     _chooses_ its move and claims its destination, then every claimed cell
@@ -34,9 +34,9 @@
 
 = The problem and the approach
 
-Each generation moves the rabbits first and the foxes second. An animal
-numbers its admissible neighbours $0..P-1$ clockwise from north and picks
-$(G + X + Y) mod P$; a fox prefers a cell with a rabbit, and starves
+Each generation moves the rabbits first and the foxes second. In generation $G$,
+an animal at row $X$, column $Y$ numbers the $P$ neighbours it may move to
+$0..P-1$ clockwise from north and picks $(G + X + Y) mod P$; a fox prefers a cell with a rabbit, and starves
 _before_ trying an empty cell. An animal old enough to procreate that moves
 leaves a newborn behind. All animals of a species move at the same time:
 when several reach one cell, the oldest procreation age wins (ties: the
@@ -68,8 +68,10 @@ synchronisation: a solve needs the neighbours' chooses, nothing more.
 The world is cut into square tiles of $2^t times 2^t$ cells, with $t$ the
 largest value in $2..7$ that still gives at least 64 tiles (a few per
 worker at 16 workers): $t = 3$ for $100 times 100$, $t = 4$ for
-$200 times 200$. Only the edge tiles are padded. Inside a tile, cells are
-in Z order: the local index of $("lrow", "lcol")$ interleaves their bits
+$200 times 200$. Only the edge tiles are padded, so there are
+$k = ceil(R\/2^t) dot ceil(C\/2^t)$ tiles. Inside a tile, cells are in Z
+order: the local index of the cell at row $"lrow"$, column $"lcol"$ of its
+tile interleaves their bits
 (row at the odd positions), so a $2 times 2$ quad is 4 consecutive cells
 and a $4 times 4$ block 16. Each tile is a struct of arrays:
 
@@ -101,8 +103,10 @@ children of node $i$ at $4i + 1..4i + 4$, leaves in Z order; a node with 0
 has nothing below it. Neighbour indices inside a tile need no decoding: one
 coordinate of a Morton index is stepped by filling the other coordinate's
 bits so the carry (or borrow) runs through them. The code is a library
-(`libwator`: `world.c` for the layout and I/O, `rules.c` for the kernel,
-`process.c` for the workers, `sync.c`, `balance.c`) behind `src/main.c`.
+(`libwator`: `wator_world.c` for the layout, `wator_rules.c` for the kernel,
+`wator_process.c` for the workers, `wator_sync.c`, `wator_balance.c`;
+`libwator_io` for the text and binary I/O; `libjournal` for the log)
+behind `src/main.c`.
 
 == The kernel
 
@@ -111,7 +115,8 @@ the 2-bit grid to the new buffer (rocks, empty cells and the other species
 carry over), then descend the occupancy tree, visiting only blocks with
 animals. An animal of the other species just copies its ages; one of the
 moving species reads its four neighbours, picks its direction and writes
-its own cell. A mover sets bit $d$ of its destination's nibble with an
+its own cell. A mover sets the bit $d$ of its direction (N, E, S or W) in its
+destination's nibble with an
 atomic `fetch_or` (the destination may be in a neighbour's tile); if the
 nibble was empty, it is the cell's first claim and also increments the
 destination block's leaf of the claims tree, so pass 2 can find it.
@@ -129,7 +134,7 @@ tiles, so the grid and the ages need no atomics.
 neighbours, up to five direction computations per animal; v2 chose each
 move once into a per-worker array (with a 1-row halo recomputed locally)
 and was 1.2--1.5#sym.times faster. Both cost $O(R dot C)$ per sub-step.
-The tiled kernel costs $O(A dot log_4 N)$ for $A$ animals, and produces
+The tiled kernel costs $O(A dot log_4 (R C))$ for $A$ animals, and produces
 the same output (@versions).
 
 == Division of work and synchronisation
@@ -190,7 +195,7 @@ plus one global wait.
     [worst / best], [0.62 / 1.02], [0.86 / 1.10], [0.95 / 1.18], [0.92 / 1.24], [0.90 / 1.02],
   ),
   caption: [Speedup of recutting over static equal runs: 100x100,
-    unbal01, unbal02 and 200x200 at 4, 8 and 16 workers (geometric mean
+    unbal01, unbal02 (the two unbalanced 100x100 course inputs) and 200x200 at 4, 8 and 16 workers (geometric mean
     of the 12 runs, best of 3 each).],
 ) <rebalance>
 

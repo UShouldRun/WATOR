@@ -3,28 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ====================# HELPERS #==================== */
-
-// WATOR_* type of cell (row, col) in world[0].
-static inline u8 __wator_cell_get(const Wator* wator, const i32 row, const i32 col) {
-  const WatorTile* tile = __wator_tile_of(wator, row, col);
-  return 
-    __wator_world_grid_get(
-      tile->world[0].grid, 
-      __wator_tile_local(wator->tiling.t, row, col)
-    );
-}
-
-// Sets the type of cell (row, col) in world[0] (load only: single thread).
-static inline void __wator_cell_set(Wator* wator, const i32 row, const i32 col, const u8 type) {
-  WatorTile* tile = __wator_tile_of(wator, row, col);
-  __wator_world_grid_set(
-    tile->world[0].grid,
-    __wator_tile_local(wator->tiling.t, row, col),
-    type
-  );
-}
-
 /* ====================# PUBLIC #==================== */
 
 /**
@@ -67,115 +45,11 @@ bool wator_run(Wator* wator, const i32 s_threads) {
   if (T < 1)
     T = 1;
 
-  return __wator_process_run(wator, T);
+  wator->run = __wator_process_run(wator, T);
+  return wator->run;
 }
 
-/**
- * @brief Prints world[0] in the input format: params, s_gen printed as 0,
- *        then the final state, N the object count, listed row-major.
- *
- * A run is 2 * s_gen sub-steps, an even count, so the final state is
- * always in world[0].
- */
-void wator_print(const Wator* wator, FILE* out) {
-  const WatorParams* p = &wator->params;
-  const WatorTiling* tiling = &wator->tiling;
-
-  // Objects: non-empty cells, counted straight from the tiles' grids
-  // (padded cells are always empty).
-  const u64 s_grid_bytes = __wator_tile_cells(tiling->t) / 4;
-  i64 n_objects = 0;
-  for (i32 s = 0; s < tiling->s_tiles; s++) {
-    const u8* grid = tiling->tiles[s].world[0].grid;
-    for (u64 b = 0; b < s_grid_bytes; b++)
-      for (u32 shift = 0; shift < 8; shift += 2)
-        n_objects += ((grid[b] >> shift) & 3) != WATOR_EMPTY;
-  }
-
-  fprintf(out, "%d %d %d 0 %d %d %lld\n",
-          p->s_gen_proc_rabbits, p->s_gen_proc_foxes, p->s_gen_food_foxes,
-          wator->s_rows, wator->s_cols, (long long) n_objects);
-
-  static const char* const names[] = {
-    [WATOR_ROCK]   = "ROCK",
-    [WATOR_RABBIT] = "RABBIT",
-    [WATOR_FOX]    = "FOX",
-  };
-
-  for (i32 x = 0; x < wator->s_rows; x++)
-    for (i32 y = 0; y < wator->s_cols; y++) {
-      const u8 type = __wator_cell_get(wator, x, y);
-      if (type != WATOR_EMPTY)
-        fprintf(out, "%s %d %d\n", names[type], x, y);
-    }
-}
-
-/**
- * @brief Parses parameters + initial entities from in into world[0].
- *
- * First line: S_GEN_PROC_RABBITS S_GEN_PROC_FOXES S_GEN_FOOD_FOXES
- * S_GEN S_ROWS S_COLS S_OBJECTS, then one OBJECT X Y line per object,
- * OBJECT in {ROCK, RABBIT, FOX}, X the row and Y the column. The GEN_*
- * parameters must fit the u16 ages (0 .. UINT16_MAX).
- *
- * @return false on malformed input or allocation failure, freeing the
- *         buffers in that case.
- */
-bool wator_load(Wator* wator, FILE* in) {
-  WatorParams* p = &wator->params;
-  i32 s_rows, s_cols, s_objects;
-
-  if (fscanf(in, "%d %d %d %d %d %d %d",
-             &p->s_gen_proc_rabbits, &p->s_gen_proc_foxes, &p->s_gen_food_foxes,
-             &p->s_gen, &s_rows, &s_cols, &s_objects) != 7)
-    return false;
-  p->s_rebalance_every = WATOR_REBALANCE_EVERY;
-
-  if (s_rows <= 0 || s_cols <= 0 || s_objects < 0 || p->s_gen < 0)
-    return false;
-
-  // Ages are u16 and saturate at the parameter (see struct wator_world).
-  if (p->s_gen_proc_rabbits < 0 || p->s_gen_proc_rabbits > UINT16_MAX ||
-      p->s_gen_proc_foxes   < 0 || p->s_gen_proc_foxes   > UINT16_MAX ||
-      p->s_gen_food_foxes   < 0 || p->s_gen_food_foxes   > UINT16_MAX)
-    return false;
-
-  __wator_free(wator);  // a second load replaces the first world
-  if (!__wator_alloc(wator, s_rows, s_cols))
-    return false;
-
-  for (i32 i = 0; i < s_objects; i++) {
-    char name[16];
-    i32 x, y;
-
-    if (fscanf(in, "%15s %d %d", name, &x, &y) != 3)
-      goto fail;
-
-    if (x < 0 || x >= s_rows || y < 0 || y >= s_cols)
-      goto fail;
-
-    u8 type;
-    if      (strcmp(name, "ROCK")   == 0) type = WATOR_ROCK;
-    else if (strcmp(name, "RABBIT") == 0) type = WATOR_RABBIT;
-    else if (strcmp(name, "FOX")    == 0) type = WATOR_FOX;
-    else
-      goto fail;
-
-    if (__wator_cell_get(wator, x, y) != WATOR_EMPTY)
-      goto fail;  // two objects on the same cell
-
-    __wator_cell_set(wator, x, y, type);
-    // Ages start at 0 (the block is zeroed).
-  }
-
-  __wator_count_tiles(wator);
-
-  return true;
-
-fail:
-  __wator_free(wator);
-  return false;
-}
+// wator_load, wator_print, wator_read and wator_write are in io.c.
 
 /* ====================# PRIVATE #==================== */
 
@@ -334,10 +208,14 @@ bool __wator_alloc(Wator* wator, const i32 s_rows, const i32 s_cols) {
 }
 
 void __wator_count_tiles(Wator* wator) {
+  __wator_count_tiles_range(wator, 0, wator->tiling.s_tiles);
+}
+
+void __wator_count_tiles_range(Wator* wator, const i32 slot_begin, const i32 slot_end) {
   const WatorTiling* tiling = &wator->tiling;
   const u32 s_blocks = (u32)(__wator_tile_cells(tiling->t) >> 4);  // 16 cells each
 
-  for (i32 s = 0; s < tiling->s_tiles; s++) {
+  for (i32 s = slot_begin; s < slot_end; s++) {
     WatorTile* tile = &tiling->tiles[s];
     quadtree_clear(&tile->occupancy);
 
