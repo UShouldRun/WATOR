@@ -371,7 +371,8 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     @larger, @hyrax). Dashed: every animal starts in the top 20% / 10% of
     the rows. Not drawn: unbal01/02, which track 100x100, and the wide and
     tall worlds, which track 4000²; the laptop ran 1000² and 2000² only
-    at 8 and 16 workers.],
+    at 8 and 16 workers, hyrax64 not the 4000² and 10000² worlds (too
+    long on one worker).],
 ) <chart>
 
 #grid(
