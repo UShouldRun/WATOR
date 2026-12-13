@@ -23,8 +23,9 @@
 #   5. runs every (input, worker count), static and recut back to back so
 #      both see the same machine state, diffing every output against the
 #      reference, into results-seq.csv, results-static.csv, results-recut.csv;
-#   6. writes summary.txt (static vs recut side by side), copies the results
-#      to docs/lab/<host>/, commits them on main and pushes, twice: after
+#   6. writes summary.txt (static vs recut side by side), pulls, copies the
+#      results to docs/lab/<host>-<run id>/, commits them on main and
+#      pushes (retrying if another machine pushed first), twice: after
 #      phase 1 (the course examples and LARGE) and after phase 2 (EXTRA,
 #      generated only then), so the standard results arrive first.
 #
@@ -56,13 +57,21 @@
 # at most 4, 10x10 9, 20x20 25 workers; 100x100 and 200x200 have 169 tiles.
 #
 # To feed the report afterwards (its tables use the recut build, 1-16 workers):
-#   cp docs/lab/<host>/results-recut.csv docs/results.csv
-#   cp docs/lab/<host>/results-seq.csv   docs/results-seq.csv
+#   cp docs/lab/<host>-<id>/results-recut.csv docs/results.csv
+#   cp docs/lab/<host>-<id>/results-seq.csv   docs/results-seq.csv
 #   typst compile docs/report.typ
 
 set -u
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# Bash reads a script as it runs, and the pulls below may rewrite this
+# file: run from a private copy instead (removed at exit).
+if [[ -z ${LAB_BENCH_ROOT:-} ]]; then
+  LAB_BENCH_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+  copy=$(mktemp) && cp "$0" "$copy" || exit 1
+  LAB_BENCH_ROOT=$LAB_BENCH_ROOT LAB_BENCH_COPY=$copy exec bash "$copy" "$@"
+fi
+
+ROOT=$LAB_BENCH_ROOT
 cd "$ROOT"
 
 HOST=$(hostname -s)
@@ -100,6 +109,12 @@ else
   echo "$CODE" > "$OUT/code"
   log "starting in $OUT"
 fi
+
+# This run's folder in the repository: docs/lab/<host>-<id>, the id random
+# and kept in $OUT, so two machines (even with the same host name) or two
+# runs on one machine never write the same files.
+[[ -s $OUT/run-id ]] || od -An -N3 -tx1 /dev/urandom | tr -d ' \n' > "$OUT/run-id"
+DEST="docs/lab/$HOST-$(cat "$OUT/run-id")"
 
 # ---------- 1. can we commit and push at the end? ----------
 can_commit=0
@@ -220,7 +235,7 @@ course_names() {
 # ---------- 5. runs ----------
 HEADER='case,threads,reps,avg_ms,min_ms,speedup,status,times_ms'
 TMP_OUT=$(mktemp); TMP_ERR=$(mktemp)
-trap 'rm -f "$TMP_OUT" "$TMP_ERR"' EXIT
+trap 'rm -f "$TMP_OUT" "$TMP_ERR" "${LAB_BENCH_COPY:-}"' EXIT
 
 # One checkpoint row: REPS runs of <binary> on <case> with <workers>,
 # appended to <csv> in the format of tools/bench.sh (speedup against the
@@ -285,8 +300,59 @@ run_names() {  # run_names <name>...
 }
 
 # ---------- 6. summary, commit, push ----------
+# Pulls first, so the version number follows what the other machines
+# pushed, then commits only this run's folder and pushes. A push rejected
+# because another machine pushed in between is undone and retried on top
+# of theirs; the folders differ, so the rebase never conflicts.
+__push() {  # __push <phase label>
+  local try last ver msg committed
+  for try in 1 2 3 4 5; do
+    if ! git pull -q --rebase --autostash origin main; then
+      log "pull failed: the results stay in $OUT; publish later by running the script again"
+      return 1
+    fi
+
+    mkdir -p "$DEST"
+    cp "$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt" "$DEST/"
+    git add -- "$DEST"
+
+    committed=0
+    if ! git diff --cached --quiet -- "$DEST"; then
+      # Next patch version after the last vX.Y.Z commit (the house style).
+      last=$(git log -1 --format=%s --grep='^v[0-9]*\.[0-9]*\.[0-9]*' | grep -o '^v[0-9]*\.[0-9]*\.[0-9]*')
+      ver=$(awk -v v="${last#v}" 'BEGIN { split(v, p, "."); printf "v%d.%d.%d", p[1], p[2], p[3] + 1 }')
+      [[ -z $last ]] && ver=bench
+      msg="$ver - lab benchmark on $HOST ($1): static vs recut, workers $(echo $THREADS | tr ' ' '/')"
+      (( mismatch )) && msg+=" (WITH MISMATCHES)"
+      # Only the results: anything else staged or modified stays out.
+      git commit -q -m "$msg" -- "$DEST" || return 1
+      committed=1
+      log "committed: $msg"
+    fi
+
+    if [[ -z $(git log --oneline origin/main..HEAD 2> /dev/null) ]]; then
+      log "results already on origin/main"
+      return 0
+    fi
+
+    if git push -q origin main; then
+      log "pushed to origin/main ($DEST)"
+      return 0
+    fi
+
+    log "push rejected (another machine pushed first?): pulling and retrying ($try/5)"
+    (( committed )) && git reset -q --soft HEAD~1  # recommit with the next free version
+    sleep $(( RANDOM % 20 + 5 ))
+  done
+
+  log "push failed: the results are committed locally; push later with"
+  log "  git pull --rebase origin main && git push origin main"
+  log "or copy $OUT (or $DEST) to a machine that can push"
+  return 1
+}
+
 # Writes summary.txt from every row so far, copies the results to
-# docs/lab/<host>/, commits them on main and pushes; called after each
+# docs/lab/<host>-<id>/, commits them on main and pushes; called after each
 # phase, so the standard results are pushed before the extra worlds start.
 publish() {  # publish <phase label>
   # Best-of-REPS times; speedups against the sequential build.
@@ -315,30 +381,7 @@ publish() {  # publish <phase label>
     if [[ -z $(git config user.email) || -z $(git config user.name) ]]; then
       log "not committing: git user.name / user.email still not set; the results are in $OUT"
     else
-      DEST="docs/lab/$HOST"
-      mkdir -p "$DEST"
-      cp "$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt" "$DEST/"
-      git add -- "$DEST"
-      if git diff --cached --quiet -- "$DEST"; then
-        log "results already committed"
-      else
-        # Next patch version after the last vX.Y.Z commit (the house style).
-        last=$(git log -1 --format=%s --grep='^v[0-9]*\.[0-9]*\.[0-9]*' | grep -o '^v[0-9]*\.[0-9]*\.[0-9]*')
-        ver=$(awk -F. -v v="${last#v}" 'BEGIN { split(v, p, "."); printf "v%d.%d.%d", p[1], p[2], p[3] + 1 }')
-        [[ -z $last ]] && ver=bench
-        msg="$ver - lab benchmark on $HOST ($1): static vs recut, workers $(echo $THREADS | tr ' ' '/')"
-        (( mismatch )) && msg+=" (WITH MISMATCHES)"
-        # Only the results: anything else staged or modified stays out.
-        git commit -q -m "$msg" -- "$DEST" && log "committed: $msg"
-      fi
-
-      if git pull -q --rebase --autostash origin main && git push -q origin main; then
-        log "pushed to origin/main"
-      else
-        log "push failed: the results are committed locally; push later with"
-        log "  git pull --rebase origin main && git push origin main"
-        log "or copy $OUT (or $DEST) to a machine that can push"
-      fi
+      __push "$1"
     fi
   fi
 }
