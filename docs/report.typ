@@ -476,7 +476,9 @@ load-balancing measurements predicted. Against the row-strip kernel
 on the unbalanced input, where whole blocks are empty; at 16 workers they
 stay ahead on $100 times 100$ but fall slightly behind on $200 times 200$,
 where the second synchronisation point per sub-step costs more than the
-index saves. On larger worlds (@larger) each pass has more work per
+index saves. Against the row-strip kernel on one worker, the tiled build at
+16 workers (@times) is 7.5--8.5#sym.times faster: the 1.1--1.2#sym.times
+algorithm gain times the parallel speedup. On larger worlds (@larger) each pass has more work per
 synchronisation point: 7--7.2#sym.times at 8 workers and 9.2--9.3#sym.times
 at 16 on the balanced ones, and the tiles beat the row strips by
 1.2--2.7#sym.times. With every animal in the top 20% of a 1000² world, they
