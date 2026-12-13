@@ -379,21 +379,40 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
   caption: [Speedup against the sequential build / against 1 worker.],
 ) <speedups>
 
-#figure(
-  table(
-    columns: 5,
-    align: (left, right, right, right, right),
-    [case], [workers], [row strips (ms)], [tiles (ms)], [strips / tiles],
-    [100x100], [1], [4362], [3995], [1.09],
-    [100x100], [16], [558], [513], [1.09],
-    [unbal01], [1], [3655], [2962], [1.23],
-    [unbal01], [16], [508], [425], [1.20],
-    [200x200], [1], [16774], [15072], [1.11],
-    [200x200], [16], [1958], [2049], [0.96],
-  ),
-  caption: [The row-strip kernel (v2) against the tiled kernel with
-    static zones, same machine, best of 3 runs.],
-) <versions>
+#grid(
+  columns: (1.15fr, 1fr),
+  column-gutter: 10pt,
+  [#figure(
+    table(
+      columns: 5,
+      align: (left, right, right, right, right),
+      [case], [workers], [strips], [tiles], [ratio],
+      [100x100], [1], [4362], [3995], [1.09],
+      [100x100], [16], [558], [513], [1.09],
+      [unbal01], [1], [3655], [2962], [1.23],
+      [unbal01], [16], [508], [425], [1.20],
+      [200x200], [1], [16774], [15072], [1.11],
+      [200x200], [16], [1958], [2049], [0.96],
+    ),
+    caption: [Row strips (v2) against tiles with static zones, ms,
+      best of 3; ratio = strips / tiles.],
+  ) <versions>],
+  [#figure(
+    table(
+      columns: 4,
+      align: (left,) + (right,) * 3,
+      [workers], [16], [32], [64],
+      [100x100],          [527],  [1033], [965],
+      [unbal01],          [398],  [733],  [794],
+      [200x200],          [1883], [2824], [2389],
+      [1000², balanced],  [3006], [4240], [3577],
+      [1000², top 20%],   [1483], [2090], [2367],
+      [2000², balanced],  [3798], [5089], [4473],
+    ),
+    caption: [Past the 16 hardware threads, ms (assignment inputs
+      best of 3, larger worlds one run).],
+  ) <oversub>],
+)
 
 #figure(
   table(
@@ -405,11 +424,10 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     [2000², balanced], [34698], [4878], [4795], [3710], [3720], [4536],
   ),
   caption: [Larger worlds from `tools/genworld` (1000² for 1000
-    generations, seeds 1 and 2, the second with every animal in the top
-    20% of the rows; 2000² for 300 generations, seed 3), ms, best of 3
-    (seq and row strips: one run). All outputs identical to the row
-    strips.],
+    generations, seeds 1 and 2; 2000² for 300, seed 3), ms, best of 3
+    (seq, strips: one run).],
 ) <larger>
+
 
 *Discussion.* The sequential build and one worker take about the same
 time (@times): with nothing to wait for, the parallel machinery costs
@@ -428,12 +446,12 @@ where the second synchronisation point per sub-step costs more than the
 index saves. On larger worlds (@larger) each pass has more work per
 synchronisation point: 7--7.2#sym.times at 8 workers and 9.2--9.3#sym.times
 at 16 on the balanced ones, and the tiles beat the row strips by
-1.2--2.7#sym.times. There, recutting is what keeps the speedup when the
-animals start in one band of rows: with every animal in the top 20% of a
-1000² world, they do not reach the bottom zones for hundreds of
-generations, and recutting is 2.4#sym.times faster than static zones at
-8 workers and 2.0#sym.times at 16; on the balanced worlds both are within
-3%.
+1.2--2.7#sym.times. With every animal in the top 20% of a 1000² world, they
+take hundreds of generations to reach the bottom zones, and recutting is
+2.4#sym.times faster than static zones at 8 workers and 2.0#sym.times at
+16; on the balanced worlds both are within 3%. Past the 16 hardware threads every input slows down
+(@oversub): workers wait for descheduled neighbours, and each recut for
+all of them.
 
 = Difficulties and future work
 
