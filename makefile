@@ -30,7 +30,7 @@
 #
 # User libraries (github.com/UShouldRun), for the journal: OdenJournal
 # (logger) on CString8 (string8), on Arena-Allocator (alloc, also used by
-# wator_io) and CVector (vector, header only). Used, in order:
+# wator_io), CVector (vector) and CPair (pair), both header only. Used, in order:
 #   1. lib/vendor, when it exists (committed with the repo);
 #   2. the installed copies (`make install` in each repo), when the
 #      compiler finds <logger/logger.h>;
@@ -43,7 +43,7 @@ CFLAGS  ?= -O2 -g
 # User libraries: name:repo:commit, in dependency order (see the top).
 VENDOR    := lib/vendor
 LIBS_GIT  := https://github.com/UShouldRun
-USER_LIBS := alloc:Arena-Allocator:af99221 vector:CVector:a8c56eb string8:CString8:d89c351 logger:OdenJournal:154adac
+USER_LIBS := alloc:Arena-Allocator:af99221 pair:CPair:afbdb07 vector:CVector:a8c56eb string8:CString8:d89c351 logger:OdenJournal:154adac
 HAVE_SYS  := $(shell printf '\043include <logger/logger.h>\n' | $(CC) -E -x c - > /dev/null 2>&1 && echo 1)
 
 ifneq ($(wildcard $(VENDOR)/include)$(if $(HAVE_SYS),,fetch),)
