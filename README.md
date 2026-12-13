@@ -213,9 +213,10 @@ for 1 to 128 workers, checks every output, and writes the CSVs, a
 static-vs-recut summary and the machine description into
 `bench-<host>/`. Every finished (build, input, workers) row is a
 checkpoint: after a crash or a lost session, run the same command again
-and it resumes where it stopped. At the end it copies the results to
-`docs/lab/<host>/`, commits them on `main` and pushes (`COMMIT=0` to
-skip). Start it detached, so it survives the SSH session:
+and it resumes where it stopped. It copies the results to
+`docs/lab/<host>/`, commits them on `main` and pushes twice: after the
+standard inputs (the course examples and the report's larger worlds),
+then after the extra worlds (`COMMIT=0` to skip). Start it detached, so it survives the SSH session:
 `nohup tools/lab_bench.sh >> lab_bench.log 2>&1 &`. Options are at the
 top of the script.
 

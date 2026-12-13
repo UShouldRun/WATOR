@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Full benchmark for the lab machine: static zones and recut zones, 1 to 128
 # workers, on the course inputs and on larger generated worlds; resumable,
-# and at the end the results are committed to main and pushed.
+# the results are committed to main and pushed after the standard inputs
+# and again after the extra worlds.
 #
 # What it does, all inside one output directory (default bench-<host>/):
 #   1. checks up front that the results can be committed and pushed at the
@@ -23,7 +24,9 @@
 #      both see the same machine state, diffing every output against the
 #      reference, into results-seq.csv, results-static.csv, results-recut.csv;
 #   6. writes summary.txt (static vs recut side by side), copies the results
-#      to docs/lab/<host>/, commits them on main and pushes.
+#      to docs/lab/<host>/, commits them on main and pushes, twice: after
+#      phase 1 (the course examples and LARGE) and after phase 2 (EXTRA,
+#      generated only then), so the standard results arrive first.
 #
 # Checkpoints: each (build, input, workers) row is appended to its CSV as
 # soon as its repetitions finish, and every step skips what is already in
@@ -179,13 +182,7 @@ gen_world() {  # gen_world <name> <genworld args...>
   "$B/ecosystem-seq" -b -i "$W/input$name.bin" -o "$W/output$name.bin.tmp" 2> "$W/seq-$name.log" &&
     mv "$W/output$name.bin.tmp" "$W/output$name.bin" || die "reference run of $name failed (see $W/seq-$name.log)"
 }
-while read -r set name args; do
-  [[ -z $set ]] && continue
-  [[ $set == large && $LARGE != 1 ]] && continue
-  [[ $set == extra && $EXTRA != 1 ]] && continue
-  # shellcheck disable=SC2086
-  gen_world "$name" $args
-done <<'EOF'
+WORLDS='
 large 1000x1000         1000  1000  1000 1
 large 1000x1000_top20   1000  1000  1000 2 0.2
 large 2000x2000         2000  2000  300  3
@@ -194,19 +191,31 @@ extra 4000x4000_top10   4000  4000  100  5 0.1
 extra 1000x16000_wide   1000  16000 100  6
 extra 16000x1000_tall   16000 1000  100  7
 extra 10000x10000       10000 10000 20   8
-EOF
+'
 
-# Inputs to run: CASES, or every input with a reference in worlds/.
-if [[ -n $CASES ]]; then
-  read -r -a names <<< "$CASES"
-else
+# Generates the worlds of one set (large or extra); fills `names` with
+# those to run (CASES filters them).
+gen_set() {  # gen_set <large|extra>
+  local set name args
+  names=()
+  while read -r set name args; do
+    [[ $set != "$1" ]] && continue
+    # shellcheck disable=SC2086
+    gen_world "$name" $args
+    if [[ -z $CASES || " $CASES " == *" $name "* ]]; then names+=("$name"); fi
+  done <<< "$WORLDS"
+}
+
+# Fills `names` with the course examples to run (CASES filters them).
+course_names() {
+  local inp n
   names=()
   for inp in "$W"/input*; do
     n=${inp#"$W"/input}
-    [[ $n == *.tmp ]] && continue
-    names+=("${n%.bin}")
+    [[ $n == *.tmp || $n == *.bin ]] && continue
+    if [[ -z $CASES || " $CASES " == *" $n "* ]]; then names+=("$n"); fi
   done
-fi
+}
 
 # ---------- 5. runs ----------
 HEADER='case,threads,reps,avg_ms,min_ms,speedup,status,times_ms'
@@ -263,69 +272,101 @@ run_one() {  # run_one <binary> <csv> <case> <workers>
     "$name" "$(basename "$bin" | sed 's/ecosystem-//')" "$t" "$min" "$speedup" "$status"
 }
 
-total=$(( ${#names[@]} * (1 + 2 * $(wc -w <<< "$THREADS")) ))
-log "${#names[@]} inputs, workers: $THREADS, $REPS reps; $total rows (done rows are skipped)"
-for name in "${names[@]}"; do
-  run_one "$B/ecosystem-seq" "$OUT/results-seq.csv" "$name" 1
-  for t in $THREADS; do
-    run_one "$B/ecosystem-static" "$OUT/results-static.csv" "$name" "$t"
-    run_one "$B/ecosystem-recut"  "$OUT/results-recut.csv"  "$name" "$t"
+run_names() {  # run_names <name>...
+  local name t
+  log "$# inputs, workers: $THREADS, $REPS reps; $(( $# * (1 + 2 * $(wc -w <<< "$THREADS")) )) rows (done rows are skipped)"
+  for name in "$@"; do
+    run_one "$B/ecosystem-seq" "$OUT/results-seq.csv" "$name" 1
+    for t in $THREADS; do
+      run_one "$B/ecosystem-static" "$OUT/results-static.csv" "$name" "$t"
+      run_one "$B/ecosystem-recut"  "$OUT/results-recut.csv"  "$name" "$t"
+    done
   done
-done
+}
 
 # ---------- 6. summary, commit, push ----------
-# Best-of-REPS times; speedups against the sequential build.
-awk -F, '
-  FNR == 1 { file++; next }
-  file == 1 { seq[$1] = $5; next }
-  file == 2 { st[$1 "," $2] = $5; bad[$1 "," $2] = $7; keys[++n] = $1 "," $2; next }
-  file == 3 { rc[$1 "," $2] = $5; if ($7 != "OK") bad[$1 "," $2] = $7 }
-  END {
-    printf "%-18s %7s %11s %11s %11s %8s %8s %7s  %s\n",
-      "case", "workers", "seq ms", "static ms", "recut ms", "x static", "x recut", "st/rc", "status"
-    for (i = 1; i <= n; i++) {
-      split(keys[i], k, ",")
-      s = seq[k[1]]; a = st[keys[i]]; b = rc[keys[i]]
-      printf "%-18s %7s %11.3f %11.3f %11.3f %8.2f %8.2f %7.2f  %s\n",
-        k[1], k[2], s, a, b, (a > 0 ? s / a : 0), (b > 0 ? s / b : 0), (b > 0 ? a / b : 0), bad[keys[i]]
-    }
-  }' "$OUT/results-seq.csv" "$OUT/results-static.csv" "$OUT/results-recut.csv" > "$OUT/summary.txt"
-cat "$OUT/summary.txt"
+# Writes summary.txt from every row so far, copies the results to
+# docs/lab/<host>/, commits them on main and pushes; called after each
+# phase, so the standard results are pushed before the extra worlds start.
+publish() {  # publish <phase label>
+  # Best-of-REPS times; speedups against the sequential build.
+  awk -F, '
+    FNR == 1 { file++; next }
+    file == 1 { seq[$1] = $5; next }
+    file == 2 { st[$1 "," $2] = $5; bad[$1 "," $2] = $7; keys[++n] = $1 "," $2; next }
+    file == 3 { rc[$1 "," $2] = $5; if ($7 != "OK") bad[$1 "," $2] = $7 }
+    END {
+      printf "%-18s %7s %11s %11s %11s %8s %8s %7s  %s\n",
+        "case", "workers", "seq ms", "static ms", "recut ms", "x static", "x recut", "st/rc", "status"
+      for (i = 1; i <= n; i++) {
+        split(keys[i], k, ",")
+        s = seq[k[1]]; a = st[keys[i]]; b = rc[keys[i]]
+        printf "%-18s %7s %11.3f %11.3f %11.3f %8.2f %8.2f %7.2f  %s\n",
+          k[1], k[2], s, a, b, (a > 0 ? s / a : 0), (b > 0 ? s / b : 0), (b > 0 ? a / b : 0), bad[keys[i]]
+      }
+    }' "$OUT/results-seq.csv" "$OUT/results-static.csv" "$OUT/results-recut.csv" > "$OUT/summary.txt"
+  cat "$OUT/summary.txt"
 
-mismatch=0
-grep -q MISMATCH "$OUT"/results-*.csv && mismatch=1
-(( mismatch )) && log "WARNING: some outputs differ from the reference (see the MISMATCH rows)"
+  mismatch=0
+  grep -q MISMATCH "$OUT"/results-*.csv && mismatch=1
+  (( mismatch )) && log "WARNING: some outputs differ from the reference (see the MISMATCH rows)"
 
-if (( can_commit )); then
-  if [[ -z $(git config user.email) || -z $(git config user.name) ]]; then
-    log "not committing: git user.name / user.email still not set; the results are in $OUT"
-  else
-    DEST="docs/lab/$HOST"
-    mkdir -p "$DEST"
-    cp "$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt" "$DEST/"
-    git add -- "$DEST"
-    if git diff --cached --quiet -- "$DEST"; then
-      log "results already committed"
+  if (( can_commit )); then
+    if [[ -z $(git config user.email) || -z $(git config user.name) ]]; then
+      log "not committing: git user.name / user.email still not set; the results are in $OUT"
     else
-      # Next patch version after the last vX.Y.Z commit (the house style).
-      last=$(git log -1 --format=%s --grep='^v[0-9]*\.[0-9]*\.[0-9]*' | grep -o '^v[0-9]*\.[0-9]*\.[0-9]*')
-      ver=$(awk -F. -v v="${last#v}" 'BEGIN { split(v, p, "."); printf "v%d.%d.%d", p[1], p[2], p[3] + 1 }')
-      [[ -z $last ]] && ver=bench
-      msg="$ver - lab benchmark on $HOST: static vs recut, workers $(echo $THREADS | tr ' ' '/')"
-      (( mismatch )) && msg+=" (WITH MISMATCHES)"
-      # Only the results: anything else staged or modified stays out.
-      git commit -q -m "$msg" -- "$DEST" && log "committed: $msg"
-    fi
+      DEST="docs/lab/$HOST"
+      mkdir -p "$DEST"
+      cp "$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt" "$DEST/"
+      git add -- "$DEST"
+      if git diff --cached --quiet -- "$DEST"; then
+        log "results already committed"
+      else
+        # Next patch version after the last vX.Y.Z commit (the house style).
+        last=$(git log -1 --format=%s --grep='^v[0-9]*\.[0-9]*\.[0-9]*' | grep -o '^v[0-9]*\.[0-9]*\.[0-9]*')
+        ver=$(awk -F. -v v="${last#v}" 'BEGIN { split(v, p, "."); printf "v%d.%d.%d", p[1], p[2], p[3] + 1 }')
+        [[ -z $last ]] && ver=bench
+        msg="$ver - lab benchmark on $HOST ($1): static vs recut, workers $(echo $THREADS | tr ' ' '/')"
+        (( mismatch )) && msg+=" (WITH MISMATCHES)"
+        # Only the results: anything else staged or modified stays out.
+        git commit -q -m "$msg" -- "$DEST" && log "committed: $msg"
+      fi
 
-    if git pull -q --rebase --autostash origin main && git push -q origin main; then
-      log "pushed to origin/main"
-    else
-      log "push failed: the results are committed locally; push later with"
-      log "  git pull --rebase origin main && git push origin main"
-      log "or copy $OUT (or $DEST) to a machine that can push"
+      if git pull -q --rebase --autostash origin main && git push -q origin main; then
+        log "pushed to origin/main"
+      else
+        log "push failed: the results are committed locally; push later with"
+        log "  git pull --rebase origin main && git push origin main"
+        log "or copy $OUT (or $DEST) to a machine that can push"
+      fi
     fi
+  fi
+}
+
+# ---------- phases ----------
+# 1. standard: the course examples and the report's larger worlds (LARGE).
+log "phase 1: standard inputs"
+course_names
+standard=("${names[@]+"${names[@]}"}")
+if [[ $LARGE == 1 ]]; then
+  gen_set large
+  standard+=("${names[@]+"${names[@]}"}")
+fi
+
+run_names "${standard[@]+"${standard[@]}"}"
+publish "standard"
+status=$mismatch
+
+# 2. extra: the bigger and uneven worlds (EXTRA), generated only now.
+if [[ $EXTRA == 1 ]]; then
+  log "phase 2: extra worlds"
+  gen_set extra
+  if (( ${#names[@]} )); then
+    run_names "${names[@]}"
+    publish "standard + extra"
+    (( mismatch )) && status=1
   fi
 fi
 
 log "done: $OUT"
-exit $mismatch
+exit $status
