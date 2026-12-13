@@ -260,18 +260,14 @@ recuts, prints the same world.
 // order (validated: CVD and normal-vision separation pass; contrast is
 // below 3:1, so every line carries a direct label and Table 2 holds the
 // numbers).
-#let speedup-chart(series) = {
-  let W = 250pt          // plot width
-  let H = 140pt          // plot height
+#let speedup-chart(series, ws: threads, ymax: 16, ticks: (0, 4, 8, 12, 16), W: 250pt, H: 140pt, R: 96pt, legend: true, title: none) = {
   let L = 24pt           // left margin (y ticks)
   let T = 14pt           // top margin (y title)
   let B = 26pt           // bottom margin (x ticks + title)
-  let R = 96pt           // right margin (end labels)
-  let ymax = 16
   let ink = luma(25)
   let ink2 = luma(105)
   let grid-ink = luma(225)
-  let n = threads.len()
+  let n = ws.len()
   let xs = range(n).map(i => L + i * W / (n - 1))
   let ypos(v) = T + H - v / ymax * H
 
@@ -287,11 +283,13 @@ recuts, prints the same world.
 
   block(width: L + W + R, height: T + H + B, {
     // Grid and y ticks.
-    for v in (0, 4, 8, 12, 16) {
+    for v in ticks {
       place(top + left, line(start: (L, ypos(v)), end: (L + W, ypos(v)), stroke: 0.4pt + grid-ink))
       place(top + left, dy: ypos(v) - 4pt, box(width: L - 5pt, align(right, text(7.5pt, fill: ink2, str(v)))))
     }
     place(top + left, dx: 0pt, dy: 0pt, text(7.5pt, fill: ink2)[speedup (×)])
+    if title != none { place(top + left, dx: L + 40pt, dy: -1pt, text(8pt, weight: "bold", fill: ink, title)) }
+    if legend {
     // Legend: the end labels of close lines sit near each other.
     place(top + left, dx: L + 40pt, dy: -1pt, stack(dir: ltr, spacing: 10pt,
       ..series.map(((name, colour, vals)) => [
@@ -299,21 +297,24 @@ recuts, prints the same world.
       ]),
       [#box(baseline: -2.6pt, line(length: 10pt, stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt))))#h(3pt)#text(7.5pt, fill: ink, [ideal])],
     ))
+    }
     // x ticks.
-    for (i, t) in threads.enumerate() {
+    for (i, t) in ws.enumerate() {
       place(top + left, dx: xs.at(i) - 10pt, dy: T + H + 4pt, box(width: 20pt, align(center, text(7.5pt, fill: ink2, t))))
     }
     place(top + left, dx: L, dy: T + H + 15pt, box(width: W, align(center, text(7.5pt, fill: ink2)[workers])))
 
     // Ideal speedup: reference line, dashed, secondary ink.
     for i in range(n - 1) {
+      if int(ws.at(i + 1)) > ymax { continue }
       place(top + left, line(
-        start: (xs.at(i), ypos(int(threads.at(i)))),
-        end: (xs.at(i + 1), ypos(int(threads.at(i + 1)))),
+        start: (xs.at(i), ypos(int(ws.at(i)))),
+        end: (xs.at(i + 1), ypos(int(ws.at(i + 1)))),
         stroke: (paint: ink2, thickness: 0.8pt, dash: (3pt, 2pt)),
       ))
     }
-    place(top + left, dx: xs.last() - 30pt, dy: ypos(16) - 2pt, text(7.5pt, fill: ink2)[ideal])
+    let top-i = ws.map(int).filter(t => t <= ymax).len() - 1
+    place(top + left, dx: xs.at(top-i) - 30pt, dy: ypos(int(ws.at(top-i))) - 2pt, text(7.5pt, fill: ink2)[ideal])
 
     // Series lines, then markers with a surface ring.
     for (name, colour, vals) in series {
@@ -341,58 +342,90 @@ recuts, prints the same world.
 #let chart-cases = (
   ("20x20",           "20x20",   rgb("#257de0")),
   ("100x100",         "100x100", rgb("#f47230")),
-  ("100x100_unbal01", "unbal01", rgb("#00b894")),
   ("200x200",         "200x200", rgb("#f2a600")),
 )
-#let chart-series = chart-cases.map(((c, label, colour)) => {
+#let course-series = chart-cases.map(((c, label, colour)) => {
   let s = ms(seq-rows, c, "1")
   let vals = threads.map(t => ms(par-rows, c, t))
   if s == none or vals.any(v => v == none) { none } else { (label, colour, vals.map(v => s / v)) }
 }).filter(x => x != none)
+#let world-series = (
+  // Generated worlds (docs/lab/laptop-extra): sequential ms, then 1--16 workers.
+  ("4000²",         rgb("#257de0"), 35301, (36889, 19103, 10242, 5912, 4671)),
+  ("top 10%",       rgb("#f47230"), 3025,  (3170, 1669, 910, 522, 432)),
+  ("10000²",        rgb("#f2a600"), 27775, (29812, 17172, 8968, 5364, 4607)),
+).map(((name, colour, sq, xs)) => (name, colour, xs.map(x => sq / x)))
 
 *Setup.* A laptop, AMD Ryzen 7 7840HS (8 cores, 16 hardware threads,
-gcc 13.3), for Figure 2 and Tables 1--5, and hyrax64, 4 AMD Opteron 6380 (64 cores,
-2.5 GHz, 8 NUMA nodes, gcc 14.2), for @hyrax; `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
+gcc 13.3), and hyrax64, 4 AMD Opteron 6380 (64 cores,
+2.5 GHz, 8 NUMA nodes, gcc 14.2) for @hyrax and @hyrax-chart; `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
 excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
 
 #figure(
-  speedup-chart(chart-series),
-  caption: [Speedup of the default build (zones recut every 10
-    generations) over the sequential build: sequential time ÷ time with
-    that many workers, best of 3. Dashed: ideal (speedup = workers).
-    unbal02 is in @times and @speedups.],
+  grid(
+    columns: 2,
+    column-gutter: 0.6em,
+    speedup-chart(course-series, W: 150pt, H: 92pt, R: 58pt, legend: false, title: [course inputs]),
+    speedup-chart(world-series, W: 150pt, H: 92pt, R: 58pt, legend: false, title: [generated worlds]),
+  ),
+  caption: [Laptop: speedup of the default build (recut every 10
+    generations) over the sequential build, best of 3. Dashed: ideal.
+    Left: course inputs (the unbalanced ones track 100x100, @speedups).
+    Right: generated worlds, 100 generations (10000²: 20); top 10%: a
+    4000² world with every animal in the top 10% of the rows. The wide
+    and tall worlds track 4000² within 3% (@larger).],
 ) <chart>
 
-#figure(
-  table(
-    columns: 6,
-    align: (left,) + (right,) * 5,
-    [workers], ..labels,
-    [sequential], ..cases.map(c => fmt-ms(ms(seq-rows, c, "1"))),
-    ..threads.map(t => ([#t], ..cases.map(c => fmt-ms(ms(par-rows, c, t))))).flatten(),
-  ),
-  caption: [Simulation time in ms, best of 3, of the default build
-    (zones recut every 10 generations) by number of workers; first row:
-    the sequential build (`ecosystem-seq`). unbal01 / unbal02: the two
-    unbalanced 100x100 course inputs.],
-) <times>
+#grid(
+  columns: (0.9fr, 1.1fr),
+  column-gutter: 1em,
+  align: top,
+  [#show table: set text(8pt)
+  #show figure.where(kind: table): set figure.caption(position: bottom)
+  #set table(inset: (x: 0.35em, y: 0.3em))
+  #figure(
+    table(
+      columns: 6,
+      align: (left,) + (right,) * 5,
+      [workers], ..labels,
+      [sequential], ..cases.map(c => fmt-ms(ms(seq-rows, c, "1"))),
+      ..threads.map(t => ([#t], ..cases.map(c => fmt-ms(ms(par-rows, c, t))))).flatten(),
+    ),
+    caption: [Time in ms, best of 3, by workers; first row: the sequential build. unbal01/02: the unbalanced 100x100 inputs.],
+  ) <times>],
+  [#show table: set text(8pt)
+  #show figure.where(kind: table): set figure.caption(position: bottom)
+  #set table(inset: (x: 0.35em, y: 0.3em))
+  #figure(
+    table(
+      columns: 6,
+      align: (left,) + (right,) * 5,
+      [workers], ..labels,
+      ..threads.map(t => ([#t], ..cases.map(c => {
+        let s = ms(seq-rows, c, "1")
+        let one = ms(par-rows, c, "1")
+        let x = ms(par-rows, c, t)
+        if s == none or one == none or x == none { [--] } else [#fmt-x(s / x) / #fmt-x(one / x)]
+      }))).flatten(),
+    ),
+    caption: [Speedup from @times: over the sequential build / over 1 worker.],
+  ) <speedups>],
+)
 
-#figure(
-  table(
-    columns: 6,
-    align: (left,) + (right,) * 5,
-    [workers], ..labels,
-    ..threads.map(t => ([#t], ..cases.map(c => {
-      let s = ms(seq-rows, c, "1")
-      let one = ms(par-rows, c, "1")
-      let x = ms(par-rows, c, t)
-      if s == none or one == none or x == none { [--] } else [#fmt-x(s / x) / #fmt-x(one / x)]
-    }))).flatten(),
-  ),
-  caption: [Speedup, from @times: sequential time ÷ parallel time / 1-worker time ÷ parallel time.],
-) <speedups>
-
-#figure(
+#let hyrax-seq = (9032, 6782, 34919, 69730)
+#let hyrax-ms = (
+  (10683, 5741, 3213, 1793, 1107, 748, 4950, 5278),
+  (8064, 4448, 2501, 1427, 915, 726, 4188, 1699),
+  (46756, 23982, 12898, 6938, 3926, 2325, 2559, 3365),
+  (121145, 57778, 29308, 15513, 8107, 4700, 4526, 4422),
+)
+#grid(
+  columns: (0.95fr, 1.05fr),
+  column-gutter: 1em,
+  align: top,
+  [#show table: set text(8pt)
+  #set table(inset: (x: 0.35em, y: 0.3em))
+  #figure(
     table(
       columns: 5,
       align: (left, right, right, right, right),
@@ -404,10 +437,26 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
       [200x200], [1], [16774], [15072], [1.11],
       [200x200], [16], [1958], [2049], [0.96],
     ),
-    caption: [Previous version (row strips, v2) against this one
-      (tiles), both with static zones: simulation time in ms, best of
-      3. Last column above 1: the tiles are faster.],
-  ) <versions>
+    caption: [Row strips (v2) against tiles, static zones: time in ms, best of 3.],
+  ) <versions>],
+  [#figure(
+    speedup-chart(
+      (("100x100", rgb("#f47230")), ("unbal01", rgb("#00b894")), ("200x200", rgb("#f2a600")), ("1000²", rgb("#257de0")))
+        .enumerate().map(((k, (name, colour))) => (name, colour, hyrax-ms.at(k).map(x => hyrax-seq.at(k) / x))),
+      ws: ("1", "2", "4", "8", "16", "32", "64", "128"),
+      ymax: 16,
+      W: 150pt,
+      R: 68pt,
+      H: 88pt,
+      legend: false,
+      title: [hyrax64],
+    ),
+    caption: [hyrax64: speedup of the default build over the sequential
+      build, from @hyrax. Dashed: ideal, up to 16.],
+  ) <hyrax-chart>],
+)
+
+
 
 #figure(
   table(
@@ -463,30 +512,31 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
 ) <hyrax>
 
 
+
+
 *Discussion.* On the laptop the sequential build and one worker take
 about the same time (@times): uncontended atomics cost little. The
 speedup grows with the world (@chart, @speedups): $20 times 20$ is 25
 tiles, too little work to cover two synchronisation points per pass,
 while $100 times 100$ and $200 times 200$ reach 6--6.5#sym.times at 8
-workers and flatten past 8, the physical cores. Against the row strips (@versions) the
-tiles are 1.1--1.2#sym.times faster on one worker, and the tiled build
-at 16 workers is 7.5--8.5#sym.times faster than the strips on one: the
-algorithm gain times the parallel speedup. On larger worlds (@larger)
-each pass has more work: 9.2--9.3#sym.times at 16 workers on the
-balanced ones, whatever their shape (wide or tall: 7.4--7.7#sym.times),
-except $10000^2$ (5.7--6.0#sym.times, 20 generations over $10^8$ cells,
-bound by memory traffic). Balanced, static and recut zones are within
-6%. With every animal in the top rows, static zones stall (most workers
-own empty tiles and wait for the few that hold the animals): recutting
-is 2.0--2.4#sym.times faster on 1000² top 20% and 3.3#sym.times on
-4000² top 10% at 8 and 16 workers.
+workers and flatten past 8, the physical cores. Against the row strips
+(@versions) the tiles are 1.1--1.2#sym.times faster on one worker, and
+the tiled build at 16 workers is 7.5--8.5#sym.times faster than the
+strips on one. Larger worlds (@larger) have more work per pass:
+7.4--9.3#sym.times at 16 workers on the balanced ones, whatever their
+shape, except $10000^2$ (6.0#sym.times, bound by memory traffic). There
+static and recut zones are within 6%; with every animal in the top rows,
+static zones stall (most workers own empty tiles) and recutting is
+2.0--2.4#sym.times faster on 1000² top 20% and 3.3#sym.times on 4000²
+top 10%.
 
-*hyrax64* (@hyrax) differs in three ways. Its cores are
+*hyrax64* (@hyrax, @hyrax-chart) differs in three ways. Its cores are
 2.3--2.6#sym.times slower and its atomics far costlier: one worker is
 18--74% slower than the sequential build (most on 1000², with the most
 claims), so the two speedups part: 14.8#sym.times over the sequential
 build, 25.8#sym.times over one worker on 1000² at 32 workers. Its 64
 cores are 32 modules of two sharing the instruction fetch and the L2:
-the speedup grows to 32 workers and stays flat beyond. Past that the
-small inputs collapse (under 3 tiles per worker, on a shared machine). Recutting helps as on the
-laptop: 2.4#sym.times over static zones on 1000² top 20% at 8 workers.
+the speedup grows to 32 workers and stays flat beyond, where the small
+inputs collapse (under 3 tiles per worker, on a shared machine).
+Recutting helps as on the laptop (2.4#sym.times on 1000² top 20%, 8
+workers).
