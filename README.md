@@ -213,14 +213,13 @@ for 1 to 128 workers, checks every output, and writes the CSVs, a
 static-vs-recut summary and the machine description into
 `bench-<host>/`. Every finished (build, input, workers) row is a
 checkpoint: after a crash or a lost session, run the same command again
-and it resumes where it stopped. It copies the results to
-`docs/lab/<host>-<run id>/`, commits them on `main` and pushes twice: after
-the standard inputs (the course examples and the report's larger worlds),
-then after the extra worlds (`COMMIT=0` to skip). Each run has its own
-folder and pulls before it commits, retrying when another machine pushed
-first, so several machines can run it at once. Start it detached, so it survives the SSH session:
-`nohup tools/lab_bench.sh >> lab_bench.log 2>&1 &`. Options are at the
-top of the script.
+and it resumes where it stopped. It never touches git: it zips the
+results into `lab-results/` after the standard inputs and again after
+the extra worlds (`SEND_TO=user@host:dir/` also copies each zip there
+with rsync over SSH). Run alone, outside a checkout, it first clones
+the repository over SSH into `./WATOR`. Start it detached, so it
+survives the SSH session: `nohup bash lab_bench.sh >> lab_bench.log 2>&1 &`.
+Options are at the top of the script.
 
 # Authors
 

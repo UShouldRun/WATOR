@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
 # Full benchmark for the lab machine: static zones and recut zones, 1 to 128
-# workers, on the course inputs and on larger generated worlds; resumable,
-# the results are committed to main and pushed after the standard inputs
-# and again after the extra worlds.
+# workers, on the course inputs and on larger generated worlds; resumable.
+# It never touches git: the results are zipped after the standard inputs
+# and again after the extra worlds, and each zip can be sent over SSH with
+# rsync to another computer (SEND_TO), from where they are passed on.
 #
 # What it does, all inside one output directory (default bench-<host>/):
-#   1. checks up front that the results can be committed and pushed at the
-#      end (git checkout on main, identity set, remote reachable), and warns
-#      if not, so an hour-long run does not end in a surprise;
-#   2. records the machine (CPU, cores, NUMA, gcc) in machine.txt;
-#   3. builds three binaries from this checkout into bin/:
+#   1. records the machine (CPU, cores, NUMA, gcc) in machine.txt;
+#   2. builds three binaries from this checkout into bin/:
 #        ecosystem-seq     sequential baseline (-DWATOR_SEQUENTIAL)
 #        ecosystem-static  zones fixed at the start   (make REBALANCE=0)
 #        ecosystem-recut   zones recut every $RECUT generations (default build)
 #      then restores the default build of the checkout;
-#   4. puts the inputs in worlds/: the course examples (text, stdin/stdout)
+#   3. puts the inputs in worlds/: the course examples (text, stdin/stdout)
 #      with their reference outputs, plus generated worlds in the binary
-#      format (tools/genworld -b; ecosystem -b -i ... -o ...): the larger
+#      format (build/genworld -b; ecosystem -b -i ... -o ...): the larger
 #      worlds of the report (LARGE) and extra, varied ones (EXTRA: up to
 #      10000x10000, packed, wide, tall), whose reference output is the
 #      sequential build's;
-#   5. runs every (input, worker count), static and recut back to back so
+#   4. runs every (input, worker count), static and recut back to back so
 #      both see the same machine state, diffing every output against the
 #      reference, into results-seq.csv, results-static.csv, results-recut.csv;
-#   6. writes summary.txt (static vs recut side by side), pulls, copies the
-#      results to docs/lab/<host>-<run id>/, commits them on main and
-#      pushes (retrying if another machine pushed first), twice: after
-#      phase 1 (the course examples and LARGE) and after phase 2 (EXTRA,
-#      generated only then), so the standard results arrive first.
+#   5. writes summary.txt (static vs recut side by side) and zips the
+#      results into lab-results/ in the checkout, twice:
+#        wator-lab-<host>-<id>-1-standard.zip  the course examples and LARGE
+#        wator-lab-<host>-<id>-2-all.zip       everything, EXTRA included
+#      (<id> is random, so zips from two machines never share a name); with
+#      SEND_TO set, each zip is copied there with rsync over SSH.
 #
 # Checkpoints: each (build, input, workers) row is appended to its CSV as
 # soon as its repetitions finish, and every step skips what is already in
 # the output directory. After a crash, a reboot or a lost session, run the
 # same command again: it resumes at the first unfinished row. The binaries
-# are kept, so a resumed run uses the same builds; if the checkout moved to
-# another commit since, the script stops (RESET=1 starts over).
+# are kept, so a resumed run uses the same builds, with a warning if the
+# sources changed since (RESET=1 starts over).
 #
-# Usage (from anywhere; paths are resolved against the repository):
+# Usage: from a checkout (tools/lab_bench.sh), or as a lone file anywhere
+# (bash lab_bench.sh), which clones REPO over SSH into ./WATOR first:
 #   tools/lab_bench.sh                       # everything, resumable
 #   THREADS="1 8 64" REPS=1 tools/lab_bench.sh
 #   CASES="100x100 200x200" tools/lab_bench.sh   # only these (names without "input")
@@ -45,30 +45,52 @@
 #   RECUT=5 tools/lab_bench.sh               # recut period of the recut build
 #   OUT=mydir tools/lab_bench.sh             # another output directory
 #   RESET=1 tools/lab_bench.sh               # discard the checkpoints, start over
-#   COMMIT=0 tools/lab_bench.sh              # do not commit or push
+#   SEND_TO=me@laptop:wator/ tools/lab_bench.sh  # rsync each zip there (SSH)
+#   CLONE_DIR=~/w REPO=git@github.com:me/fork.git bash lab_bench.sh  # where / what to clone
 #   TIMEOUT=900 tools/lab_bench.sh           # seconds per run before it counts as hung
 #
 # Long run (a few hours on 16 hardware threads with the defaults, most of
 # it the EXTRA worlds; EXTRA=0 for about an hour): start it
 # detached so a dropped SSH session does not kill it, e.g.
-#   nohup tools/lab_bench.sh >> lab_bench.log 2>&1 &
+#   nohup bash lab_bench.sh >> lab_bench.log 2>&1 &
 #
 # A world has at most as many workers as tiles (wator_run caps T): 5x5 runs
 # at most 4, 10x10 9, 20x20 25 workers; 100x100 and 200x200 have 169 tiles.
 #
+# Without SEND_TO, fetch the zips from the other computer instead, e.g.
+#   rsync -av LOGIN@MACHINE:WATOR/lab-results/ ./lab-results/
+#
 # To feed the report afterwards (its tables use the recut build, 1-16 workers):
+#   unzip the zip into docs/lab/<host>-<id>/, then
 #   cp docs/lab/<host>-<id>/results-recut.csv docs/results.csv
 #   cp docs/lab/<host>-<id>/results-seq.csv   docs/results-seq.csv
 #   typst compile docs/report.typ
 
 set -u
 
-# Bash reads a script as it runs, and the pulls below may rewrite this
-# file: run from a private copy instead (removed at exit).
+# The checkout to measure: the one holding this script, or else a clone of
+# REPO over SSH (any GitHub key can read the public repository) in
+# CLONE_DIR, updated if it is already there. Then run that checkout's
+# script from a private copy (removed at exit): bash reads a script as it
+# runs, and a git pull during the run would rewrite the file.
+REPO=${REPO:-git@github.com:UShouldRun/WATOR.git}
 if [[ -z ${LAB_BENCH_ROOT:-} ]]; then
-  LAB_BENCH_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-  copy=$(mktemp) && cp "$0" "$copy" || exit 1
-  LAB_BENCH_ROOT=$LAB_BENCH_ROOT LAB_BENCH_COPY=$copy exec bash "$copy" "$@"
+  here=$(cd "$(dirname "$0")" && pwd)
+  if [[ -f $here/../makefile && -d $here/../lib/wator ]]; then
+    LAB_BENCH_ROOT=$(cd "$here/.." && pwd)
+  else
+    LAB_BENCH_ROOT=${CLONE_DIR:-$PWD/WATOR}
+    if [[ -d $LAB_BENCH_ROOT/.git ]]; then
+      echo "updating $LAB_BENCH_ROOT"
+      git -C "$LAB_BENCH_ROOT" pull -q --ff-only || echo "WARNING: could not update $LAB_BENCH_ROOT; measuring it as it is"
+    else
+      echo "cloning $REPO into $LAB_BENCH_ROOT"
+      git clone -q "$REPO" "$LAB_BENCH_ROOT" || { echo "ERROR: cannot clone $REPO (is an SSH key for GitHub loaded?)"; exit 1; }
+    fi
+  fi
+
+  copy=$(mktemp) && cp "$LAB_BENCH_ROOT/tools/lab_bench.sh" "$copy" || exit 1
+  LAB_BENCH_ROOT=$LAB_BENCH_ROOT LAB_BENCH_COPY=$copy LAB_BENCH_CWD=$PWD exec bash "$copy" "$@"
 fi
 
 ROOT=$LAB_BENCH_ROOT
@@ -81,7 +103,7 @@ RECUT=${RECUT:-10}
 LARGE=${LARGE:-1}
 EXTRA=${EXTRA:-1}
 CASES=${CASES:-}
-COMMIT=${COMMIT:-1}
+SEND_TO=${SEND_TO:-}
 RESET=${RESET:-0}
 TIMEOUT=${TIMEOUT:-1800}
 OUT=${OUT:-bench-$HOST}
@@ -110,34 +132,21 @@ else
   log "starting in $OUT"
 fi
 
-# This run's folder in the repository: docs/lab/<host>-<id>, the id random
-# and kept in $OUT, so two machines (even with the same host name) or two
-# runs on one machine never write the same files.
+# This run's id, random and kept in $OUT: it names the zips, so zips from
+# two machines (even with the same host name) never collide.
 [[ -s $OUT/run-id ]] || od -An -N3 -tx1 /dev/urandom | tr -d ' \n' > "$OUT/run-id"
-DEST="docs/lab/$HOST-$(cat "$OUT/run-id")"
+RUN="$HOST-$(cat "$OUT/run-id")"
+ZIPS="$ROOT/lab-results"
 
-# ---------- 1. can we commit and push at the end? ----------
-can_commit=0
-if [[ $COMMIT == 1 ]]; then
-  branch=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
-  if [[ $HEAD == none ]]; then
-    log "WARNING: not a git checkout: results will not be committed"
-  elif [[ $branch != main ]]; then
-    log "WARNING: on branch '${branch:-detached}', not main: results will not be committed"
-  elif [[ -z $(git config user.email) || -z $(git config user.name) ]]; then
-    log "WARNING: git user.name / user.email not set: results will not be committed"
-    log "         set them now (git config user.name ...; git config user.email ...);"
-    log "         they are checked again at the end"
-    can_commit=1
-  else
-    can_commit=1
-  fi
-  if (( can_commit )) && ! timeout 30 git ls-remote -q origin main > /dev/null 2>&1; then
-    log "WARNING: cannot reach origin now: the results will be committed but the push may fail"
+# Checked up front, so a long run does not end in a surprise.
+if [[ -n $SEND_TO ]]; then
+  command -v rsync > /dev/null || log "WARNING: rsync not found: the zips will stay in $ZIPS"
+  if [[ $SEND_TO == *:* ]] && ! timeout 30 ssh -o BatchMode=yes "${SEND_TO%%:*}" true 2> /dev/null; then
+    log "WARNING: cannot log in to ${SEND_TO%%:*} without a password now: the zips stay in $ZIPS if sending fails"
   fi
 fi
 
-# ---------- 2. machine ----------
+# ---------- 1. machine ----------
 if [[ ! -s $OUT/machine.txt ]]; then
   {
     echo "host:  $(hostname)"
@@ -155,7 +164,7 @@ if [[ ! -s $OUT/machine.txt ]]; then
 fi
 log "machine: $(nproc) hardware threads, $(grep -m1 'Model name' "$OUT/machine.txt" | sed 's/.*: *//')"
 
-# ---------- 3. builds ----------
+# ---------- 2. builds ----------
 B="$OUT/bin"
 mkdir -p "$B"
 build() {  # build <REBALANCE value> <name for ecosystem>
@@ -177,7 +186,7 @@ else
   log "builds: kept from the first run"
 fi
 
-# ---------- 4. worlds ----------
+# ---------- 3. worlds ----------
 W="$OUT/worlds"
 mkdir -p "$W"
 cp -n examples/input* examples/output* "$W/" 2> /dev/null
@@ -232,7 +241,7 @@ course_names() {
   done
 }
 
-# ---------- 5. runs ----------
+# ---------- 4. runs ----------
 HEADER='case,threads,reps,avg_ms,min_ms,speedup,status,times_ms'
 TMP_OUT=$(mktemp); TMP_ERR=$(mktemp)
 trap 'rm -f "$TMP_OUT" "$TMP_ERR" "${LAB_BENCH_COPY:-}"' EXIT
@@ -299,61 +308,37 @@ run_names() {  # run_names <name>...
   done
 }
 
-# ---------- 6. summary, commit, push ----------
-# Pulls first, so the version number follows what the other machines
-# pushed, then commits only this run's folder and pushes. A push rejected
-# because another machine pushed in between is undone and retried on top
-# of theirs; the folders differ, so the rebase never conflicts.
-__push() {  # __push <phase label>
-  local try last ver msg committed
-  for try in 1 2 3 4 5; do
-    if ! git pull -q --rebase --autostash origin main; then
-      log "pull failed: the results stay in $OUT; publish later by running the script again"
-      return 1
+# ---------- 5. summary, zip, send ----------
+# Zips the results so far into $ZIPS/wator-lab-<host>-<id>-<label>.zip and,
+# with SEND_TO, copies it there with rsync over SSH.
+__zip() {  # __zip <label>
+  local zip="$ZIPS/wator-lab-$RUN-$1.zip"
+  local files=("$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt" "$OUT/commit" "$OUT"/build-*.log)
+  local logf
+  for logf in "${LAB_BENCH_CWD:-$ROOT}/lab_bench.log" "$ROOT/lab_bench.log"; do
+    if [[ -f $logf ]]; then
+      files+=("$logf")
+      break
     fi
-
-    mkdir -p "$DEST"
-    cp "$OUT"/results-*.csv "$OUT/summary.txt" "$OUT/machine.txt" "$DEST/"
-    git add -- "$DEST"
-
-    committed=0
-    if ! git diff --cached --quiet -- "$DEST"; then
-      # Next patch version after the last vX.Y.Z commit (the house style).
-      last=$(git log -1 --format=%s --grep='^v[0-9]*\.[0-9]*\.[0-9]*' | grep -o '^v[0-9]*\.[0-9]*\.[0-9]*')
-      ver=$(awk -v v="${last#v}" 'BEGIN { split(v, p, "."); printf "v%d.%d.%d", p[1], p[2], p[3] + 1 }')
-      [[ -z $last ]] && ver=bench
-      msg="$ver - lab benchmark on $HOST ($1): static vs recut, workers $(echo $THREADS | tr ' ' '/')"
-      (( mismatch )) && msg+=" (WITH MISMATCHES)"
-      # Only the results: anything else staged or modified stays out.
-      git commit -q -m "$msg" -- "$DEST" || return 1
-      committed=1
-      log "committed: $msg"
-    fi
-
-    if [[ -z $(git log --oneline origin/main..HEAD 2> /dev/null) ]]; then
-      log "results already on origin/main"
-      return 0
-    fi
-
-    if git push -q origin main; then
-      log "pushed to origin/main ($DEST)"
-      return 0
-    fi
-
-    log "push rejected (another machine pushed first?): pulling and retrying ($try/5)"
-    (( committed )) && git reset -q --soft HEAD~1  # recommit with the next free version
-    sleep $(( RANDOM % 20 + 5 ))
   done
 
-  log "push failed: the results are committed locally; push later with"
-  log "  git pull --rebase origin main && git push origin main"
-  log "or copy $OUT (or $DEST) to a machine that can push"
-  return 1
+  mkdir -p "$ZIPS"
+  rm -f "$zip"
+  if command -v zip > /dev/null; then
+    zip -q -j "$zip" "${files[@]}"
+  else
+    python3 -m zipfile -c "$zip" "${files[@]}"
+  fi || { log "could not create $zip; the results are in $OUT"; return 1; }
+  log "results zipped: $zip"
+
+  [[ -z $SEND_TO ]] && return 0
+  if rsync -a -e "ssh -o BatchMode=yes" "$zip" "$SEND_TO"; then
+    log "sent to $SEND_TO"
+  else
+    log "could not send to $SEND_TO; the zip stays in $ZIPS"
+  fi
 }
 
-# Writes summary.txt from every row so far, copies the results to
-# docs/lab/<host>-<id>/, commits them on main and pushes; called after each
-# phase, so the standard results are pushed before the extra worlds start.
 publish() {  # publish <phase label>
   # Best-of-REPS times; speedups against the sequential build.
   awk -F, '
@@ -377,13 +362,7 @@ publish() {  # publish <phase label>
   grep -q MISMATCH "$OUT"/results-*.csv && mismatch=1
   (( mismatch )) && log "WARNING: some outputs differ from the reference (see the MISMATCH rows)"
 
-  if (( can_commit )); then
-    if [[ -z $(git config user.email) || -z $(git config user.name) ]]; then
-      log "not committing: git user.name / user.email still not set; the results are in $OUT"
-    else
-      __push "$1"
-    fi
-  fi
+  __zip "$1"
 }
 
 # ---------- phases ----------
@@ -397,7 +376,7 @@ if [[ $LARGE == 1 ]]; then
 fi
 
 run_names "${standard[@]+"${standard[@]}"}"
-publish "standard"
+publish "1-standard"
 status=$mismatch
 
 # 2. extra: the bigger and uneven worlds (EXTRA), generated only now.
@@ -406,7 +385,7 @@ if [[ $EXTRA == 1 ]]; then
   gen_set extra
   if (( ${#names[@]} )); then
     run_names "${names[@]}"
-    publish "standard + extra"
+    publish "2-all"
     (( mismatch )) && status=1
   fi
 fi
