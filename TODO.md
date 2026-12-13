@@ -45,6 +45,10 @@ Delivery: ZIP by **December 13**, oral presentation December 15-18.
       outputs identical to main on every example and on random worlds
 - [x] Speedup chart in the report (from the same CSVs)
 - [x] Dynamic load balancing (`make REBALANCE=N`, default 10)
+- [x] Larger worlds (`tools/genworld`, up to 2000x2000, 1-64
+      threads): outputs identical to the row strips; recuts 2.4x / 2.0x
+      faster than static zones at 8 / 16 threads on the unbalanced
+      1000x1000, within 3% on the balanced worlds (report, larger worlds)
 
 ## Special builds
 

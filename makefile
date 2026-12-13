@@ -5,6 +5,7 @@
 #   ecosystem-seq      sequential baseline: same sources built with
 #                      -DWATOR_SEQUENTIAL (one worker, no threads, no sync)
 #   test/wator/twator  the library tests
+#   tools/genworld     random input worlds (see tools/genworld.c)
 #
 # Targets:
 #   make             build everything
@@ -43,7 +44,7 @@ TEST_BIN := $(TEST_SRC:.c=)
 
 .PHONY: all test tsan clean
 
-all: ecosystem ecosystem-seq $(TEST_BIN)
+all: ecosystem ecosystem-seq $(TEST_BIN) tools/genworld
 
 # Compiled straight from the sources: its objects differ from libwator.a's.
 ecosystem-seq: src/main.c $(LIB_SRCS) $(QT_SRCS) $(HEADERS)
@@ -73,6 +74,9 @@ $(QT)/build:
 $(TEST_BIN): $(TEST_SRC) $(LIB_BIN) $(QT_BIN)
 	$(CC) $(CFLAGS) $< $(LIB_BIN) $(QT_BIN) -o $@ $(LDFLAGS)
 
+tools/genworld: tools/genworld.c $(LIB)/include/utils.h
+	$(CC) $(CFLAGS) $< -o $@
+
 test: $(TEST_BIN)
 	./$(TEST_BIN)
 
@@ -81,4 +85,4 @@ tsan: clean
 	$(MAKE) CFLAGS="-O1 -g -fsanitize=thread -Wno-attributes" LDFLAGS="-fsanitize=thread" all test
 
 clean:
-	rm -rf $(LIB)/build $(QT)/build test/wator/twator ecosystem ecosystem-seq
+	rm -rf $(LIB)/build $(QT)/build test/wator/twator ecosystem ecosystem-seq tools/genworld

@@ -3,5 +3,6 @@ lib/quadtree/build/
 test/wator/twator
 ecosystem
 ecosystem-seq
+tools/genworld
 compile_commands.json
 *.zip

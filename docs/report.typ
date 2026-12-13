@@ -395,6 +395,22 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     static zones, same machine, best of 3 runs.],
 ) <versions>
 
+#figure(
+  table(
+    columns: 7,
+    align: (left,) + (right,) * 6,
+    [world], [seq], [8 static], [8 recut], [16 static], [16 recut], [strips 16],
+    [1000², balanced], [27173], [3802], [3859], [2868], [2963], [4021],
+    [1000², top 20%],  [9530],  [3882], [1620], [3033], [1485], [3949],
+    [2000², balanced], [34698], [4878], [4795], [3710], [3720], [4536],
+  ),
+  caption: [Larger worlds from `tools/genworld` (1000² for 1000
+    generations, seeds 1 and 2, the second with every animal in the top
+    20% of the rows; 2000² for 300 generations, seed 3), ms, best of 3
+    (seq and row strips: one run). All outputs identical to the row
+    strips.],
+) <larger>
+
 *Discussion.* The sequential build and one worker take about the same
 time (@times): with nothing to wait for, the parallel machinery costs
 only its uncontended atomics. The speedup grows with the world (@chart,
@@ -409,7 +425,15 @@ load-balancing measurements predicted. Against the row-strip kernel
 on the unbalanced input, where whole blocks are empty; at 16 workers they
 stay ahead on $100 times 100$ but fall slightly behind on $200 times 200$,
 where the second synchronisation point per sub-step costs more than the
-index saves.
+index saves. On larger worlds (@larger) each pass has more work per
+synchronisation point: 7--7.2#sym.times at 8 workers and 9.2--9.3#sym.times
+at 16 on the balanced ones, and the tiles beat the row strips by
+1.2--2.7#sym.times. There, recutting is what keeps the speedup when the
+animals start in one band of rows: with every animal in the top 20% of a
+1000² world, they do not reach the bottom zones for hundreds of
+generations, and recutting is 2.4#sym.times faster than static zones at
+8 workers and 2.0#sym.times at 16; on the balanced worlds both are within
+3%.
 
 = Difficulties and future work
 

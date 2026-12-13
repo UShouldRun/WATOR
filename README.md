@@ -135,6 +135,11 @@ The `examples/` directory includes:
 - Large worlds (`100x100`, `200x200`)
 - Balanced and unbalanced test cases
 
+Larger worlds (same density, optionally with every animal packed into
+the top rows) come from `tools/genworld R C GEN SEED [TOP]` (built by
+`make`); the report's larger-worlds table uses `1000 1000 1000 1`,
+`1000 1000 1000 2 0.2` and `2000 2000 300 3`.
+
 `ecosystem-seq` is the sequential baseline: the same sources built with
 `-DWATOR_SEQUENTIAL` (one worker, no threads, no sync, no atomics); it ignores
 `n_threads`.
