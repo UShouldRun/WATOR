@@ -544,15 +544,19 @@ void __wator_io_put_task(void* ctx, const i32 id, const i32 s_ids) {
 
 /*
   Writes the pieces in file order: to a regular file, each with one pwrite
-  at its offset, in parallel; to anything else, one after another. False
-  (logged) on a write error.
+  at its offset, in parallel; to anything else, one after another. A file
+  opened for appending (`>>`) also goes one after another: there pwrite
+  ignores the offset and appends, so the pieces would land in the order
+  the threads finish. False (logged) on a write error.
 */
 bool __wator_io_put(const WatorIoOutput* out, const i32 fd, const i32 s_threads, const char* name) {
   WatorIoPut job = { .out = out, .fd = fd };
 
   struct stat st;
-  const off_t base = lseek(fd, 0, SEEK_CUR);
-  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && base >= 0) {
+  const i32   flags  = fcntl(fd, F_GETFL);
+  const bool  append = flags >= 0 && (flags & O_APPEND) != 0;
+  const off_t base   = lseek(fd, 0, SEEK_CUR);
+  if (!append && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && base >= 0) {
     const WatorIoPiece* last = out->s_pieces > 0 ? out->pieces[out->s_pieces - 1] : NULL;
     const u64 s_bytes = last != NULL ? last->offset + last->size : 0;
 
