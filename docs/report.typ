@@ -433,6 +433,23 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     (seq, strips: one run).],
 ) <larger>
 
+#figure(
+  table(
+    columns: 6,
+    align: (left,) + (right,) * 5,
+    [world], [seq], [8 static], [8 recut], [16 static], [16 recut],
+    [4000², balanced],     [35301], [6090], [5912], [4782], [4671],
+    [4000², top 10%],      [3025],  [1772], [522],  [1420], [432],
+    [1000 #sym.times 16000], [34858], [5880], [5901], [4626], [4646],
+    [16000 #sym.times 1000], [35746], [6083], [5924], [4710], [4634],
+    [10000²],              [27775], [5330], [5364], [4901], [4607],
+  ),
+  caption: [Extra worlds, generated and read in the binary format
+    (`tools/genworld -b`; 4000² and the skinny ones for 100 generations,
+    10000² for 20; seeds 4--8), ms, best of 3; every output identical to
+    the sequential build's.],
+) <extra>
+
 
 *Discussion.* The sequential build and one worker take about the same
 time (@times): with nothing to wait for, the parallel machinery costs
@@ -454,7 +471,15 @@ at 16 on the balanced ones, and the tiles beat the row strips by
 1.2--2.7#sym.times. With every animal in the top 20% of a 1000² world, they
 take hundreds of generations to reach the bottom zones, and recutting is
 2.4#sym.times faster than static zones at 8 workers and 2.0#sym.times at
-16; on the balanced worlds both are within 3%. Past the 16 hardware threads every input slows down
+16; on the balanced worlds both are within 3%. The extra worlds
+(@extra) confirm both points at a larger scale. The balanced ones reach
+7.4--7.7#sym.times at 16 workers whatever their shape, wide or tall,
+since the tiles favour neither direction; $10000^2$ reaches only
+5.7--6.0#sym.times, as 20 generations over $10^8$ cells are bound by
+memory traffic. With every animal in the top 10% of a $4000^2$ world,
+static zones stall at 2.1#sym.times (most workers own empty tiles and
+wait for the one or two that hold the animals), while recutting reaches
+7.0#sym.times: 3.3#sym.times faster. Past the 16 hardware threads every input slows down
 (@oversub): workers wait for descheduled neighbours, and each recut for
 all of them.
 
