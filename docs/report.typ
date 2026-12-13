@@ -134,7 +134,7 @@ tiles, so the grid and the ages need no atomics.
 neighbours, up to five direction computations per animal; v2 chose each
 move once into a per-worker array (with a 1-row halo recomputed locally)
 and was 1.2--1.5#sym.times faster. Both cost $O(R dot C)$ per sub-step.
-The tiled kernel costs $O(A dot log_4 (R C))$ for $A$ animals, and produces
+The tiled kernel costs $O(A dot log_4 (R dot C))$ for $A$ animals, and produces
 the same output (@versions).
 
 == Division of work and synchronisation
