@@ -464,25 +464,32 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     sequential build's. Seeds 1--8 in table order.],
 ) <larger>
 
+#let hyrax-cases = (
+  ("100x100", [100x100]), ("100x100_unbal01", [unbal01]), ("100x100_unbal02", [unbal02]),
+  ("200x200", [200x200]), ("1000x1000", [1000²]), ("1000x1000_top20", [1000², top 20%]),
+  ("2000x2000", [2000²]),
+)
+#[
+#show table: set text(8pt)
+#set table(inset: (x: 0.35em, y: 0.3em))
 #figure(
   table(
-    columns: 6,
-    align: (left,) + (right,) * 5,
-    [workers], [100x100], [unbal01], [unbal02], [200x200], [1000²],
-    [seq. (ms)], [9032], [6782], [8739], [34919], [69730],
-    [1],   [0.85 / 1.00], [0.84 / 1.00], [0.84 / 1.00], [0.75 / 1.00], [0.58 / 1.00],
-    [2],   [1.57 / 1.86], [1.52 / 1.81], [1.56 / 1.85], [1.46 / 1.95], [1.21 / 2.10],
-    [4],   [2.81 / 3.32], [2.71 / 3.22], [2.74 / 3.25], [2.71 / 3.62], [2.38 / 4.13],
-    [8],   [5.04 / 5.96], [4.75 / 5.65], [4.90 / 5.80], [5.03 / 6.74], [4.50 / 7.81],
-    [16],  [8.16 / 9.65], [7.41 / 8.81], [8.37 / 9.92], [8.89 / 11.91], [8.60 / 14.94],
-    [32],  [12.07 / 14.28], [9.34 / 11.11], [12.55 / 14.87], [15.02 / 20.11], [14.84 / 25.78],
-    [64],  [1.82 / 2.16], [1.62 / 1.93], [8.63 / 10.23], [13.64 / 18.27], [15.41 / 26.77],
-    [128], [1.71 / 2.02], [3.99 / 4.75], [3.84 / 4.55], [10.38 / 13.89], [15.77 / 27.39],
+    columns: 1 + hyrax-cases.len(),
+    align: (left,) + (right,) * hyrax-cases.len(),
+    [workers], ..hyrax-cases.map(((c, l)) => l),
+    [seq. (ms)], ..hyrax-cases.map(((c, l)) => fmt-ms(ms(hyrax-seq, c, "1"))),
+    ..hyrax-threads.map(t => ([#t], ..hyrax-cases.map(((c, l)) => {
+      let s = ms(hyrax-seq, c, "1")
+      let one = ms(hyrax-par, c, "1")
+      let x = ms(hyrax-par, c, t)
+      if s == none or one == none or x == none { [--] } else [#fmt-x(s / x) / #fmt-x(one / x)]
+    }))).flatten(),
   ),
   caption: [hyrax64, default build (recut every 10 generations): speedup
     over the sequential build / over 1 worker, best of 3; first row: the
-    sequential time in ms. 1000² as in @larger.],
+    sequential time in ms. Larger worlds as in @larger.],
 ) <hyrax>
+]
 
 
 
@@ -511,5 +518,6 @@ build, 25.8#sym.times over one worker on 1000² at 32 workers. Its 64
 cores are 32 modules of two sharing the instruction fetch and the L2:
 the speedup grows to 32 workers and stays flat beyond, where the small
 inputs collapse (under 3 tiles per worker, on a shared machine).
-Recutting helps as on the laptop (2.4#sym.times on 1000² top 20%, 8
-workers).
+Recutting helps as on the laptop: 1.9--2.4#sym.times on 1000² top 20%
+at 8--32 workers, and nothing at 64, where 1000²'s 64 tiles leave one
+per worker (the worker count is capped at the tile count).
