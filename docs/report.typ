@@ -190,13 +190,15 @@ plus one global wait.
   table(
     columns: 6,
     align: (left,) + (right,) * 5,
-    [recut every $N$ gen.], [1], [5], [10], [100], [1000],
-    [mean speedup], [0.93], [1.00], [1.02], [1.03], [0.97],
-    [worst / best], [0.62 / 1.02], [0.86 / 1.10], [0.95 / 1.18], [0.92 / 1.24], [0.90 / 1.02],
+    [recut every $N$ generations], [1], [5], [10], [100], [1000],
+    [static ÷ recut, mean], [0.93], [1.00], [1.02], [1.03], [0.97],
+    [static ÷ recut, worst / best], [0.62 / 1.02], [0.86 / 1.10], [0.95 / 1.18], [0.92 / 1.24], [0.90 / 1.02],
   ),
-  caption: [Speedup of recutting over static equal runs: 100x100,
-    unbal01, unbal02 (the two unbalanced 100x100 course inputs) and 200x200 at 4, 8 and 16 workers (geometric mean
-    of the 12 runs, best of 3 each).],
+  caption: [Choosing the recut period $N$: time with static zones ÷ time
+    when recutting every $N$ generations (above 1: recutting is faster).
+    Geometric mean, worst and best of 12 runs: 100x100, unbal01, unbal02
+    (the two unbalanced 100x100 course inputs) and 200x200, each at 4, 8
+    and 16 workers, best of 3.],
 ) <rebalance>
 
 @rebalance shows the trade-off. Recutting every generation pays a global
@@ -289,7 +291,7 @@ recuts, prints the same world.
       place(top + left, line(start: (L, ypos(v)), end: (L + W, ypos(v)), stroke: 0.4pt + grid-ink))
       place(top + left, dy: ypos(v) - 4pt, box(width: L - 5pt, align(right, text(7.5pt, fill: ink2, str(v)))))
     }
-    place(top + left, dx: 0pt, dy: 0pt, text(7.5pt, fill: ink2)[speedup])
+    place(top + left, dx: 0pt, dy: 0pt, text(7.5pt, fill: ink2)[speedup (×)])
     // Legend: the end labels of close lines sit near each other.
     place(top + left, dx: L + 40pt, dy: -1pt, stack(dir: ltr, spacing: 10pt,
       ..series.map(((name, colour, vals)) => [
@@ -348,14 +350,16 @@ recuts, prints the same world.
   if s == none or vals.any(v => v == none) { none } else { (label, colour, vals.map(v => s / v)) }
 }).filter(x => x != none)
 
-*Setup.* #todo[lab machine: CPU, cores, gcc version] Times are the
-simulation only (`clock_gettime` around `wator_run`, input and output
+*Setup.* AMD Ryzen 7 7840HS (8 cores, 16 hardware threads), gcc 13.3
+with `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
 excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
 
 #figure(
   speedup-chart(chart-series),
-  caption: [Speedup against the sequential build (`ecosystem-seq`); unbal02
-    is in Table 2. Dashed: ideal speedup.],
+  caption: [Speedup of the default build (zones recut every 10
+    generations) over the sequential build: sequential time ÷ time with
+    that many workers, best of 3. Dashed: ideal (speedup = workers).
+    unbal02 is in @times and @speedups.],
 ) <chart>
 
 #figure(
@@ -363,10 +367,13 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     columns: 6,
     align: (left,) + (right,) * 5,
     [workers], ..labels,
-    [seq], ..cases.map(c => fmt-ms(ms(seq-rows, c, "1"))),
+    [sequential], ..cases.map(c => fmt-ms(ms(seq-rows, c, "1"))),
     ..threads.map(t => ([#t], ..cases.map(c => fmt-ms(ms(par-rows, c, t))))).flatten(),
   ),
-  caption: [Execution time (ms). "seq" is `ecosystem-seq`.],
+  caption: [Simulation time in ms, best of 3, of the default build
+    (zones recut every 10 generations) by number of workers; first row:
+    the sequential build (`ecosystem-seq`). unbal01 / unbal02: the two
+    unbalanced 100x100 course inputs.],
 ) <times>
 
 #figure(
@@ -381,7 +388,7 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
       if s == none or one == none or x == none { [--] } else [#fmt-x(s / x) / #fmt-x(one / x)]
     }))).flatten(),
   ),
-  caption: [Speedup against the sequential build / against 1 worker.],
+  caption: [Speedup, from @times: sequential time ÷ parallel time / 1-worker time ÷ parallel time.],
 ) <speedups>
 
 #grid(
@@ -391,7 +398,7 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
     table(
       columns: 5,
       align: (left, right, right, right, right),
-      [case], [workers], [strips], [tiles], [ratio],
+      [input], [workers], [strips (ms)], [tiles (ms)], [strips ÷ tiles],
       [100x100], [1], [4362], [3995], [1.09],
       [100x100], [16], [558], [513], [1.09],
       [unbal01], [1], [3655], [2962], [1.23],
@@ -399,14 +406,15 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
       [200x200], [1], [16774], [15072], [1.11],
       [200x200], [16], [1958], [2049], [0.96],
     ),
-    caption: [Row strips (v2) against tiles with static zones, ms,
-      best of 3; ratio = strips / tiles.],
+    caption: [Previous version (row strips, v2) against this one
+      (tiles), both with static zones: simulation time in ms, best of
+      3. Last column above 1: the tiles are faster.],
   ) <versions>],
   [#figure(
     table(
       columns: 4,
       align: (left,) + (right,) * 3,
-      [workers], [16], [32], [64],
+      [input #h(1fr) workers], [16], [32], [64],
       [100x100],          [527],  [1033], [965],
       [unbal01],          [398],  [733],  [794],
       [200x200],          [1883], [2824], [2389],
@@ -414,8 +422,9 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
       [1000², top 20%],   [1483], [2090], [2367],
       [2000², balanced],  [3798], [5089], [4473],
     ),
-    caption: [Past the 16 hardware threads, ms (assignment inputs
-      best of 3, larger worlds one run).],
+    caption: [Past the 16 hardware threads: simulation time in ms of
+      the default build at 16, 32 and 64 workers (course inputs best of
+      3, larger worlds one run). Larger is slower.],
   ) <oversub>],
 )
 
@@ -423,32 +432,34 @@ excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 
   table(
     columns: 7,
     align: (left,) + (right,) * 6,
-    [world], [seq], [8 static], [8 recut], [16 static], [16 recut], [strips 16],
-    [1000², balanced], [27173], [3802], [3859], [2868], [2963], [4021],
-    [1000², top 20%],  [9530],  [3882], [1620], [3033], [1485], [3949],
-    [2000², balanced], [34698], [4878], [4795], [3710], [3720], [4536],
+    table.header(
+      table.cell(rowspan: 2, align: bottom)[world],
+      table.cell(rowspan: 2, align: bottom)[sequential],
+      table.cell(colspan: 2, align: center)[8 workers],
+      table.cell(colspan: 2, align: center)[16 workers],
+      table.cell(rowspan: 2, align: bottom)[strips, 16 w.],
+      [static], [recut], [static], [recut],
+    ),
+    [1000², balanced],       [27173], [3802], [3859], [2868], [2963], [4021],
+    [1000², top 20%],        [9530],  [3882], [1620], [3033], [1485], [3949],
+    [2000², balanced],       [34698], [4878], [4795], [3710], [3720], [4536],
+    table.hline(stroke: 0.5pt),
+    [4000², balanced],       [35301], [6090], [5912], [4782], [4671], [--],
+    [4000², top 10%],        [3025],  [1772], [522],  [1420], [432],  [--],
+    [1000 #sym.times 16000], [34858], [5880], [5901], [4626], [4646], [--],
+    [16000 #sym.times 1000], [35746], [6083], [5924], [4710], [4634], [--],
+    [10000²],                [27775], [5330], [5364], [4901], [4607], [--],
   ),
-  caption: [Larger worlds from `tools/genworld` (1000² for 1000
-    generations, seeds 1 and 2; 2000² for 300, seed 3), ms, best of 3
-    (seq, strips: one run).],
+  caption: [Larger worlds from `tools/genworld`: simulation time in ms.
+    static: zones fixed at the start; recut: zones recut every 10
+    generations; strips: the previous version (v2), static zones. Top
+    20% / 10%: every animal starts in the top 20% / 10% of the rows.
+    Above the line, the report's worlds: 1000² for 1000 generations,
+    2000² for 300 (sequential and strips one run, others best of 3).
+    Below, the extra worlds, in the binary format (`genworld -b`): 100
+    generations, 10000² 20, best of 3, every output identical to the
+    sequential build's. Seeds 1--8 in table order.],
 ) <larger>
-
-#figure(
-  table(
-    columns: 6,
-    align: (left,) + (right,) * 5,
-    [world], [seq], [8 static], [8 recut], [16 static], [16 recut],
-    [4000², balanced],     [35301], [6090], [5912], [4782], [4671],
-    [4000², top 10%],      [3025],  [1772], [522],  [1420], [432],
-    [1000 #sym.times 16000], [34858], [5880], [5901], [4626], [4646],
-    [16000 #sym.times 1000], [35746], [6083], [5924], [4710], [4634],
-    [10000²],              [27775], [5330], [5364], [4901], [4607],
-  ),
-  caption: [Extra worlds, generated and read in the binary format
-    (`tools/genworld -b`; 4000² and the skinny ones for 100 generations,
-    10000² for 20; seeds 4--8), ms, best of 3; every output identical to
-    the sequential build's.],
-) <extra>
 
 
 *Discussion.* The sequential build and one worker take about the same
@@ -472,7 +483,7 @@ at 16 on the balanced ones, and the tiles beat the row strips by
 take hundreds of generations to reach the bottom zones, and recutting is
 2.4#sym.times faster than static zones at 8 workers and 2.0#sym.times at
 16; on the balanced worlds both are within 3%. The extra worlds
-(@extra) confirm both points at a larger scale. The balanced ones reach
+(below the line in @larger) confirm both points at a larger scale. The balanced ones reach
 7.4--7.7#sym.times at 16 workers whatever their shape, wide or tall,
 since the tiles favour neither direction; $10000^2$ reaches only
 5.7--6.0#sym.times, as 20 generations over $10^8$ cells are bound by
