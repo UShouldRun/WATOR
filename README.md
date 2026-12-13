@@ -54,7 +54,7 @@ hungry.
 ## Building
 
 ```
-make          # build the components and build/{ecosystem,ecosystem-seq,twator,genworld}
+make          # build the components, ./ecosystem and build/{ecosystem-seq,twator,genworld}
 make test     # run the test program
 make tsan     # rebuild with -fsanitize=thread and run the tests
 make clean && make STATS=1   # print per-worker work / wait times to stderr
@@ -66,7 +66,8 @@ public and a private header, built as a static `lib<name>.a`: `wator` (the
 world and the simulation), `quadtree` (the occupancy and claims trees),
 `wator_io` (reading and writing worlds: `wator_io_text.c` and
 `wator_io_binary.c`, two codecs behind one interface) and `journal` (the
-log). `src/main.c` uses them; every program goes to `build/`.
+log). `src/main.c` uses them. `make` puts `ecosystem` in the root (the
+course runs `./ecosystem`) and every other program in `build/`.
 
 Errors and diagnostics go through the journal (`lib/journal`)
 on top of the author's C libraries (github.com/UShouldRun): **OdenJournal**
@@ -82,7 +83,7 @@ Open items and decisions are tracked in `TODO.md`.
 ## Usage
 
 ```
-./build/ecosystem [n_threads] < input_file > output_file
+./ecosystem [n_threads] < input_file > output_file
 ```
 
 - `n_threads`: number of parallel workers (default: 1, run on the calling thread)
@@ -93,7 +94,7 @@ That is the course interface (text on stdin and stdout). For larger worlds
 there are options; reading and writing then use `n_threads` threads too:
 
 ```
-./build/ecosystem [n_threads] [-i input] [-o output] [-b] [-c] [-v]
+./ecosystem [n_threads] [-i input] [-o output] [-b] [-c] [-v]
 ```
 
 - `-i input` / `-o output`: files instead of stdin / stdout (a regular file
@@ -117,15 +118,15 @@ written with no parsing. On that world, end to end with N_GEN = 0, the old
 
 ```
 build/genworld -b 10000 10000 20 8 > world.bin             # generate (binary)
-build/ecosystem 16 -b -i world.bin -o final.bin            # run
-build/ecosystem 16 -c -i final.bin -o final.txt            # back to text
-build/ecosystem 1 -c -b < examples/input200x200 > in.bin   # text to binary
+./ecosystem 16 -b -i world.bin -o final.bin                # run
+./ecosystem 16 -c -i final.bin -o final.txt                # back to text
+./ecosystem 1 -c -b < examples/input200x200 > in.bin       # text to binary
 ```
 
 ### Example
 
 ```
-./build/ecosystem 4 < examples/input5x5 > examples/output5x5
+./ecosystem 4 < examples/input5x5 > examples/output5x5
 ```
 
 ### Input Format

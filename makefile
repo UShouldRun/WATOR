@@ -1,7 +1,9 @@
 # ====================# wa-tor ecosystem simulation #====================
 #
-# Builds, in build/ (the components keep their objects in lib/<name>/build):
-#   build/ecosystem      the program: src/main.c on the components below
+# Builds (the components keep their objects in lib/<name>/build):
+#   ecosystem            the program, in the root (the course runs ./ecosystem):
+#                        src/main.c on the components below
+# and, in build/:
 #   build/ecosystem-seq  sequential baseline: same sources built with
 #                        -DWATOR_SEQUENTIAL (one worker, no threads, no sync)
 #   build/twator         the library tests (test/wator/twator.c)
@@ -62,7 +64,7 @@ COMP_LIBS  := $(foreach c,$(COMPONENTS),lib/$(c)/build/lib$(c).a)
 HEADERS    := $(foreach c,$(COMPONENTS),$(wildcard lib/$(c)/include/*.h))
 TEST_SRC   := test/wator/twator.c
 BUILD      := build
-ECO        := $(BUILD)/ecosystem
+ECO        := ecosystem
 ECO_SEQ    := $(BUILD)/ecosystem-seq
 TEST_BIN   := $(BUILD)/twator
 GENWORLD   := $(BUILD)/genworld
@@ -84,7 +86,7 @@ all: $(ECO) $(ECO_SEQ) $(TEST_BIN) $(GENWORLD)
 $(ECO_SEQ): src/main.c $(COMP_SRCS) $(HEADERS) $(VENDOR_OBJS) | $(BUILD) $(DEPS)
 	$(CC) $(CFLAGS) -DWATOR_SEQUENTIAL src/main.c $(COMP_SRCS) -o $@ $(USER_LINK) $(LDFLAGS)
 
-$(ECO): src/main.c $(COMP_LIBS) $(VENDOR_OBJS) | $(BUILD)
+$(ECO): src/main.c $(COMP_LIBS) $(VENDOR_OBJS)
 	$(CC) $(CFLAGS) $< $(COMP_LIBS) -o $@ $(USER_LINK) $(LDFLAGS)
 
 # Each component: lib/<c>/src/*.c -> lib/<c>/build/*.o -> lib/<c>/build/lib<c>.a
@@ -138,4 +140,4 @@ tsan: clean
 	$(MAKE) CFLAGS="-O1 -g -fsanitize=thread -Wno-attributes" LDFLAGS="-fsanitize=thread" all test
 
 clean:
-	rm -rf $(COMPONENTS:%=lib/%/build) $(VENDOR)/build $(BUILD)
+	rm -rf $(COMPONENTS:%=lib/%/build) $(VENDOR)/build $(BUILD) $(ECO)

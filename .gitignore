@@ -1,4 +1,5 @@
 build/
+/ecosystem
 lib/*/build/
 lib/vendor/build/
 compile_commands.json

@@ -142,10 +142,10 @@ B="$OUT/bin"
 mkdir -p "$B"
 build() {  # build <REBALANCE value> <name for ecosystem>
   make clean > /dev/null
-  if ! make -j"$(nproc)" REBALANCE="$1" build/ecosystem build/ecosystem-seq build/genworld > "$OUT/build-$2.log" 2>&1; then
+  if ! make -j"$(nproc)" REBALANCE="$1" ecosystem build/ecosystem-seq build/genworld > "$OUT/build-$2.log" 2>&1; then
     die "build failed (REBALANCE=$1), see $OUT/build-$2.log"
   fi
-  cp build/ecosystem "$B/ecosystem-$2.tmp" && mv "$B/ecosystem-$2.tmp" "$B/ecosystem-$2"
+  cp ecosystem "$B/ecosystem-$2.tmp" && mv "$B/ecosystem-$2.tmp" "$B/ecosystem-$2"
 }
 if [[ ! -x $B/ecosystem-static || ! -x $B/ecosystem-recut || ! -x $B/ecosystem-seq || ! -x $B/genworld ]]; then
   log "building static (REBALANCE=0)"
