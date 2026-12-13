@@ -351,7 +351,7 @@ recuts, prints the same world.
 #let hyrax-par = csv("lab/hyrax64/results-recut.csv", row-type: dictionary)
 
 *Setup.* A laptop, AMD Ryzen 7 7840HS (8 cores, 16 hardware threads,
-gcc 13.3), and hyrax64, 4 AMD Opteron 6380 (64 cores,
+gcc 13.3), and hyrax64, a 4-socket server with 4 AMD Opteron 6380 (64 cores,
 2.5 GHz, 8 NUMA nodes, gcc 14.2) for @hyrax and the right of @chart; `-O2`. Times are the simulation only (`clock_gettime` around `wator_run`, input and output
 excluded), best of 3 runs, all outputs identical to the references. The 5x5 and 10x10 inputs run in under 1 ms and are omitted.
 
